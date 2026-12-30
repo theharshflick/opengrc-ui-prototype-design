@@ -1,0 +1,6 @@
+{
+  "name": "OpenGRC",
+  "description": "Enterprise governance, risk, and compliance workspace prototype with an organized collapsible navigation sidebar and risk dashboard.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
