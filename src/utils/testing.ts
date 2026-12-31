@@ -3,6 +3,9 @@ import type {
   ControlItem,
   ControlTestItem,
   ControlTestResult,
+  ControlTestReviewNote,
+  ControlTestSampleRow,
+  ControlTestSampleStatus,
   EvidenceArtifactType,
   EvidenceItem,
   EvidenceStatus,
@@ -176,3 +179,115 @@ export function isRecordInProjectScope(
   const allowed = new Set(visibleProjectIds);
   return projectIds.some((pid) => allowed.has(pid));
 }
+
+export const MAX_DEMO_SAMPLE_GRID_ROWS = 50;
+
+export const SAMPLE_STATUS_OPTIONS: readonly ControlTestSampleStatus[] = [
+  'Pending',
+  'Pass',
+  'Exception',
+  'N/A',
+] as const;
+
+/**
+ * Determines whether a control test is considered published for edit-reason rules.
+ * Existing mock records without an explicit `published` flag default to published
+ * when they have progressed past `Not Tested`.
+ */
+export function isTestPublished(
+  test: Pick<ControlTestItem, 'published' | 'result'>,
+): boolean {
+  return test.published !== undefined ? test.published : test.result !== 'Not Tested';
+}
+
+export function getOpenReviewNotes(
+  test: Pick<ControlTestItem, 'reviewNotes'>,
+): ControlTestReviewNote[] {
+  return (test.reviewNotes ?? []).filter((note) => note.status === 'Open');
+}
+
+export function canReviewerSignOffTest(
+  test: Pick<ControlTestItem, 'reviewNotes'>,
+): { ok: boolean; openNotesCount: number } {
+  const openNotesCount = getOpenReviewNotes(test).length;
+  return { ok: openNotesCount === 0, openNotesCount };
+}
+
+export function hasAnyTestSignOff(
+  test: Pick<ControlTestItem, 'preparerSignOff' | 'reviewerSignOff'>,
+): boolean {
+  return Boolean(test.preparerSignOff || test.reviewerSignOff);
+}
+
+/**
+ * Builds deterministic sample rows for the interactive per-sample testing grid,
+ * preserving any previously recorded sample data by index.
+ */
+export function buildSampleRows(
+  sampleSize: number,
+  controlCode: string,
+  existing?: ControlTestSampleRow[],
+): ControlTestSampleRow[] {
+  const count = Math.max(0, Math.min(MAX_DEMO_SAMPLE_GRID_ROWS, Math.round(sampleSize)));
+  const rows: ControlTestSampleRow[] = [];
+  for (let i = 0; i < count; i++) {
+    const prev = existing?.[i];
+    const num = String(i + 1).padStart(2, '0');
+    rows.push({
+      id: prev?.id ?? `SMP-${num}`,
+      label: prev?.label ?? `Sample ${num}`,
+      reference: prev?.reference ?? `${controlCode}-${num}`,
+      attributeChecked: prev?.attributeChecked ?? 'Control evidence verified',
+      status: prev?.status ?? 'Pending',
+      note: prev?.note ?? '',
+    });
+  }
+  return rows;
+}
+
+export function sampleRowsEqual(
+  a?: ControlTestSampleRow[],
+  b?: ControlTestSampleRow[],
+): boolean {
+  const left = a ?? [];
+  const right = b ?? [];
+  if (left.length !== right.length) return false;
+  for (let i = 0; i < left.length; i++) {
+    if (
+      left[i].id !== right[i].id ||
+      left[i].status !== right[i].status ||
+      (left[i].reference ?? '').trim() !== (right[i].reference ?? '').trim() ||
+      (left[i].attributeChecked ?? '').trim() !==
+        (right[i].attributeChecked ?? '').trim() ||
+      (left[i].note ?? '').trim() !== (right[i].note ?? '').trim()
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Returns true when substantive testing parameters or outcomes changed in a way
+ * that requires clearing existing preparer/reviewer sign-offs.
+ */
+export function hasSignOffInvalidatingChanges(
+  existing: ControlTestItem,
+  next: ControlTestItem,
+): boolean {
+  return (
+    existing.result !== next.result ||
+    existing.sampleSize !== next.sampleSize ||
+    (existing.sampleDetails ?? '').trim() !== (next.sampleDetails ?? '').trim() ||
+    (existing.dueDate ?? '') !== (next.dueDate ?? '') ||
+    (existing.notes ?? '').trim() !== (next.notes ?? '').trim() ||
+    (existing.exceptionSummary ?? '').trim() !==
+      (next.exceptionSummary ?? '').trim() ||
+    Boolean(existing.effectiveWithExceptions) !==
+      Boolean(next.effectiveWithExceptions) ||
+    (existing.effectiveWithExceptionsJustification ?? '').trim() !==
+      (next.effectiveWithExceptionsJustification ?? '').trim() ||
+    !sampleRowsEqual(existing.samples, next.samples)
+  );
+}
+

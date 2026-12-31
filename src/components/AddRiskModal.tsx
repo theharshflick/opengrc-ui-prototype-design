@@ -235,14 +235,14 @@ export function AddRiskModal({
       <button
         type="button"
         onClick={handleClose}
-        className="fixed inset-0 bg-[#141F1A]/35 backdrop-blur-[1px]"
+        className="animate-backdrop-enter fixed inset-0 bg-[#141F1A]/35 backdrop-blur-[1px]"
         aria-label="Close modal backdrop"
       />
 
       <form
         noValidate
         onSubmit={handleSubmit}
-        className="relative z-10 flex max-h-[90dvh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-[#E5EAE7] bg-white shadow-xl"
+        className="animate-modal-enter relative z-10 flex max-h-[90dvh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-[#E5EAE7] bg-white shadow-xl"
       >
         <div className="flex shrink-0 items-start justify-between gap-4 border-b border-[#E5EAE7] px-5 py-4 sm:px-6">
           <div>
@@ -475,7 +475,7 @@ export function AddRiskModal({
               value={mitigation}
               onChange={(e) => setMitigation(e.target.value)}
               placeholder="Outline planned remediation actions or compensating controls..."
-              className="w-full rounded-xl border border-[#DFE6E2] bg-[#FAFBFB] px-3.5 py-2.5 text-[13.5px] text-[#141F1A] placeholder-[#8A9791] transition-colors focus:border-[#118253] focus:bg-white focus:outline-none"
+              className="w-full rounded-xl border border-[#DFE6E2] bg-[#FAFBFB] px-3.5 py-2.5 text-[13.5px] text-[#141F1A] placeholder-[#65756E] transition-colors focus:border-[#118253] focus:bg-white focus:outline-none"
             />
           </FormField>
         </div>

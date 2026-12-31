@@ -47,7 +47,7 @@ export function ProfileRoleMenu({
         aria-haspopup="menu"
         aria-expanded={open}
         aria-label={`Open profile and role switcher. Current role: ${activeConfig.label}`}
-        className="flex h-9 items-center gap-1.5 rounded-xl border border-[#E5EAE7] bg-[#F8FAF9] px-1.5 pr-2 text-left transition-colors hover:border-[#118253]/40 hover:bg-[#ECF7F1] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#118253] sm:gap-2 sm:pr-2.5"
+        className="flex h-9 items-center gap-1.5 rounded-xl border border-[#E5EAE7] bg-[#F8FAF9] px-1.5 pr-2 text-left transition-all duration-150 hover:border-[#118253]/40 hover:bg-[#ECF7F1] active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#118253] sm:gap-2 sm:pr-2.5"
       >
         <div
           className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[#118253] text-[10.5px] font-bold text-white sm:h-[26px] sm:w-[26px] sm:text-[11px]"
@@ -71,7 +71,7 @@ export function ProfileRoleMenu({
         <div
           role="menu"
           aria-label="Profile and preview role menu"
-          className="absolute right-0 top-[calc(100%+8px)] z-50 w-[280px] max-w-[calc(100vw-1.5rem)] overflow-hidden rounded-2xl border border-[#E2E8E5] bg-white shadow-xl"
+          className="animate-dropdown-enter absolute right-0 top-[calc(100%+8px)] z-50 w-[280px] max-w-[calc(100vw-1.5rem)] overflow-hidden rounded-2xl border border-[#E2E8E5] bg-white shadow-xl"
         >
           {/* Demo user identity */}
           <div className="border-b border-[#EEF2F0] px-4 py-3">

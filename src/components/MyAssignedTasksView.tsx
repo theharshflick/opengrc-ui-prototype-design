@@ -147,14 +147,14 @@ export function MyAssignedTasksView({
   return (
     <div className="space-y-5">
       {/* Status filter toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#E7ECE9] bg-white p-4">
-        <div className="flex flex-wrap items-center gap-1 rounded-xl bg-[#F3F6F4] p-1">
+      <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-[#E7ECE9] bg-white p-3 sm:gap-3 sm:p-4">
+        <div className="no-scrollbar flex w-full flex-nowrap items-center gap-1 overflow-x-auto rounded-xl bg-[#F3F6F4] p-1 sm:w-auto sm:flex-wrap">
           {FILTER_TABS.map((tab) => (
             <button
               key={tab}
               type="button"
               onClick={() => setStatusFilter(tab)}
-              className={`rounded-lg px-3 py-1.5 text-[12.5px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+              className={`shrink-0 whitespace-nowrap rounded-lg px-3 py-1.5 text-[12.5px] font-medium transition-colors ${
                 statusFilter === tab
                   ? 'bg-white text-[#141F1A] shadow-sm'
                   : 'text-[#52615A] hover:text-[#141F1A]'
@@ -165,7 +165,7 @@ export function MyAssignedTasksView({
           ))}
         </div>
 
-        <div className="flex items-center gap-2 text-[13px] text-[#6C7B74] tabular-nums">
+        <div className="flex items-center gap-2 text-[12.5px] text-[#6C7B74] tabular-nums sm:text-[13px]">
           <span>{filteredTasks.length} assigned</span>
           <span className="text-[#C5D0CA]" aria-hidden="true">
             ·
@@ -178,15 +178,16 @@ export function MyAssignedTasksView({
 
       {/* Scoped tasks table (zero horizontal scroll + mobile stacked cards) */}
       <section className="overflow-hidden rounded-2xl border border-[#E5EAE7] bg-white shadow-[var(--shadow-panel)]">
-        <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-[#ECEFED] px-5 py-4">
-          <h2 className="text-[16.5px] font-semibold tracking-[-0.01em] text-[#141F1A]">
+        <div className="flex flex-wrap items-baseline justify-between gap-1.5 border-b border-[#ECEFED] px-4 py-3.5 sm:gap-2 sm:px-5 sm:py-4">
+          <h2 className="text-[16px] font-semibold tracking-[-0.01em] text-[#141F1A] sm:text-[16.5px]">
             Assigned to You
           </h2>
-          <p className="text-[12.5px] text-[#6C7B74] tabular-nums">
+          <p className="text-[12px] text-[#6C7B74] tabular-nums sm:text-[12.5px]">
             Only tasks assigned to your contributor preview
           </p>
         </div>
 
+        <div key={statusFilter} className="animate-tab-enter">
         {filteredTasks.length === 0 ? (
           <EmptyState
             icon={ClipboardList}
@@ -198,7 +199,7 @@ export function MyAssignedTasksView({
         ) : (
           <>
             {/* Desktop & Tablet Table — zero horizontal scroll */}
-            <div className="hidden md:block">
+            <div className="hidden overflow-x-auto subtle-scroll md:block">
               <table className="w-full table-fixed border-collapse text-left">
                 <thead>
                   <tr className="border-b border-[#ECEFED] bg-[#F7F9F8] text-[11px] font-semibold text-[#5C6B64]">
@@ -426,18 +427,19 @@ export function MyAssignedTasksView({
             </div>
           </>
         )}
+        </div>
       </section>
 
       {activeEvidenceTask && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-[#141F1A]/40 p-4 backdrop-blur-[1px]"
+          className="animate-backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-[#141F1A]/40 p-4 backdrop-blur-[1px]"
           role="dialog"
           aria-modal="true"
           aria-labelledby="my-actions-submit-title"
           onClick={() => setActiveEvidenceTask(null)}
         >
           <div
-            className="animate-panel-enter flex max-h-[90dvh] w-full max-w-[520px] flex-col overflow-hidden rounded-2xl border border-[#E5EAE7] bg-white shadow-xl"
+            className="animate-modal-enter flex max-h-[90dvh] w-full max-w-[520px] flex-col overflow-hidden rounded-2xl border border-[#E5EAE7] bg-white shadow-xl"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex shrink-0 items-start justify-between gap-3 border-b border-[#ECEFED] px-5 py-4">

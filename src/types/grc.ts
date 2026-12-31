@@ -16,8 +16,10 @@ export type NavItemId =
   | 'rcm'
   | 'control-testing'
   | 'evidence'
+  | 'data-checks'
   | 'issues-actions'
   | 'reports-analytics'
+  | 'history'
   | 'team-management'
   | 'project-settings'
   | 'search';
@@ -98,6 +100,12 @@ export const NAV_ITEMS: NavItemConfig[] = [
     description: 'Collected artifacts, policy attestations, and audit verification files',
   },
   {
+    id: 'data-checks',
+    label: 'Data Checks',
+    section: 'workspace',
+    description: 'Client-side CSV upload, column mapping, check preview, and sample promotion',
+  },
+  {
     id: 'issues-actions',
     label: 'Issues & Actions',
     section: 'workspace',
@@ -108,6 +116,12 @@ export const NAV_ITEMS: NavItemConfig[] = [
     label: 'Reports & Analytics',
     section: 'workspace',
     description: 'Framework readiness summaries and exportable governance reports',
+  },
+  {
+    id: 'history',
+    label: 'History',
+    section: 'workspace',
+    description: 'Chronological demo activity timeline across workspace records and settings',
   },
   {
     id: 'team-management',
@@ -159,6 +173,10 @@ export interface ProjectItem {
   startDate?: string;
   targetDate: string;
   completedDate?: string;
+  lastTransitionReason?: string;
+  lastTransitionAt?: string;
+  lastTransitionBy?: string;
+  lastTransitionAction?: 'forward' | 'backward' | 'close' | 'reopen';
   controlsCount: number;
   description?: string;
   objectives?: string[];
@@ -238,6 +256,26 @@ export interface ControlTestReviewNote {
   status: ControlTestReviewNoteStatus;
 }
 
+export type ControlTestSampleStatus =
+  | 'Pending'
+  | 'Pass'
+  | 'Exception'
+  | 'N/A';
+
+export interface ControlTestSampleRow {
+  id: string;
+  label: string;
+  reference?: string;
+  attributeChecked?: string;
+  status: ControlTestSampleStatus;
+  note?: string;
+}
+
+export interface ControlTestSignOff {
+  signedBy: string;
+  signedAt: string;
+}
+
 export interface ControlTestItem {
   id: string;
   controlId: string;
@@ -250,6 +288,7 @@ export interface ControlTestItem {
   reviewer?: string;
   sampleSize: number;
   sampleDetails?: string;
+  dueDate?: string;
   result: ControlTestResult;
   testedDate?: string;
   reviewedDate?: string;
@@ -257,6 +296,16 @@ export interface ControlTestItem {
   exceptionSummary?: string;
   evidenceIds: string[];
   reviewNotes?: ControlTestReviewNote[];
+  published?: boolean;
+  effectiveWithExceptions?: boolean;
+  effectiveWithExceptionsJustification?: string;
+  samples?: ControlTestSampleRow[];
+  preparerSignOff?: ControlTestSignOff;
+  reviewerSignOff?: ControlTestSignOff;
+  signOffClearedNotice?: string;
+  lastEditReason?: string;
+  lastEditAt?: string;
+  lastEditBy?: string;
 }
 
 export type EvidenceArtifactType =
@@ -309,7 +358,7 @@ export interface AssignedTaskItem {
 }
 
 export type IssuePriority = 'High' | 'Medium' | 'Low';
-export type IssueStatus = 'Open' | 'Overdue' | 'Resolved';
+export type IssueStatus = 'Draft' | 'Open' | 'Overdue' | 'Resolved';
 
 export interface IssueActionItem {
   id: string;
@@ -327,6 +376,8 @@ export interface IssueActionItem {
   resolutionNote?: string;
   createdAt?: string;
   updatedAt?: string;
+  publishedAt?: string;
+  publishedBy?: string;
   resolvedDate?: string;
   reviewedBy?: string;
   reviewedDate?: string;
@@ -428,3 +479,39 @@ export interface SettingsAuditEntry {
   updatedAt: string;
   updatedBy: string;
 }
+
+export type HistoryEntityType =
+  | 'project'
+  | 'risk'
+  | 'control'
+  | 'control-test'
+  | 'issue'
+  | 'evidence'
+  | 'project-type'
+  | 'settings';
+
+export type HistoryEventSource = 'demo-seed' | 'metadata' | 'session';
+
+export type HistoryEventTone =
+  | 'success'
+  | 'info'
+  | 'warning'
+  | 'danger'
+  | 'neutral'
+  | 'indigo';
+
+export interface HistoryEntry {
+  id: string;
+  entityType: HistoryEntityType;
+  entityId: string;
+  entityLabel: string;
+  action: string;
+  summary: string;
+  actor: string;
+  timestamp: string;
+  projectIds?: string[];
+  reason?: string;
+  source: HistoryEventSource;
+  tone?: HistoryEventTone;
+}
+

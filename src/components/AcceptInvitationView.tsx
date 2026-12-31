@@ -245,7 +245,7 @@ export function AcceptInvitationView({
               </div>
             ) : isAccepted ? (
               <div>
-                <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#ECF7F1] text-[#118253]">
+                <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#ECF7F1] text-[#0C6842]">
                   <CheckCircle2 className="h-5 w-5" strokeWidth={2} aria-hidden="true" />
                 </div>
                 <h1 className="mt-4 text-[21px] font-bold tracking-[-0.025em] text-[#141F1A] sm:text-[22px]">

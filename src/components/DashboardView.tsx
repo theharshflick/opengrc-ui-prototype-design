@@ -94,7 +94,9 @@ export function DashboardView({
 
   // Live organization KPIs computed consistently from the prototype dataset
   const liveAdminMetrics = useMemo(() => {
-    const unresolvedIssues = issues.filter((i) => i.status !== 'Resolved').length;
+    const unresolvedIssues = issues.filter(
+      (i) => i.status !== 'Resolved' && i.status !== 'Draft',
+    ).length;
     return roleConfig.metrics.map((metric) => {
       if (metric.id === 'adm-projects') {
         return { ...metric, value: String(projects.length) };
@@ -134,13 +136,26 @@ export function DashboardView({
 
   // Build compact SVG smooth path for trajectory line chart
   const chartW = 640;
-  const chartH = 166;
+  const chartH = 186;
   const padX = 28;
   const padTop = 14;
   const padBottom = 22;
   const plotW = chartW - padX * 2;
   const plotH = chartH - padTop - padBottom;
   const maxVal = 35;
+
+  const trajectorySummary = useMemo(() => {
+    const peak = TRAJECTORY_LINE_DATA.reduce(
+      (best, item) => (item.current > best.current ? item : best),
+      TRAJECTORY_LINE_DATA[0],
+    );
+    const avg =
+      TRAJECTORY_LINE_DATA.reduce((sum, item) => sum + item.current, 0) /
+      Math.max(TRAJECTORY_LINE_DATA.length, 1);
+    const latest = TRAJECTORY_LINE_DATA[TRAJECTORY_LINE_DATA.length - 1];
+    const delta = latest.current - latest.prior;
+    return { peak, avg, latest, delta };
+  }, []);
 
   const toCoords = (values: number[]) =>
     values.map((v, i) => ({
@@ -169,8 +184,8 @@ export function DashboardView({
   const currentAreaPath = `${currentLinePath} L ${currentPts[currentPts.length - 1].x} ${padTop + plotH} L ${currentPts[0].x} ${padTop + plotH} Z`;
 
   // Compact donut stroke calculations
-  const donutSize = 120;
-  const donutRadius = 43;
+  const donutSize = 112;
+  const donutRadius = 40;
   const circumference = 2 * Math.PI * donutRadius;
   let runningOffset = 0;
 
@@ -256,10 +271,10 @@ export function DashboardView({
             </span>
           </div>
 
-          <div className="mt-1.5 w-full overflow-x-auto pb-0.5">
+          <div className="mt-2 flex flex-1 items-center w-full overflow-x-auto pb-0.5">
             <svg
               viewBox={`0 0 ${chartW} ${chartH}`}
-              className="h-[172px] w-full min-w-[420px]"
+              className="h-[196px] w-full min-w-[420px]"
               role="img"
               aria-label="Open risk trajectory for January through July comparing current year and prior year"
             >
@@ -378,6 +393,36 @@ export function DashboardView({
               })}
             </svg>
           </div>
+
+          <div className="mt-3 grid grid-cols-3 gap-2 border-t border-[#EEF2F0] pt-3 sm:gap-3">
+            <div className="min-w-0 rounded-xl bg-[#F8FAF9] px-3 py-2">
+              <p className="truncate text-[11px] font-medium text-[#6C7B74]">
+                Peak Month
+              </p>
+              <p className="mt-0.5 truncate font-mono text-[13px] font-semibold text-[#141F1A] tabular-nums">
+                {trajectorySummary.peak.label} · {trajectorySummary.peak.current}
+              </p>
+            </div>
+            <div className="min-w-0 rounded-xl bg-[#F8FAF9] px-3 py-2">
+              <p className="truncate text-[11px] font-medium text-[#6C7B74]">
+                H1 Average
+              </p>
+              <p className="mt-0.5 truncate font-mono text-[13px] font-semibold text-[#141F1A] tabular-nums">
+                {trajectorySummary.avg.toFixed(1)} open
+              </p>
+            </div>
+            <div className="min-w-0 rounded-xl bg-[#F5FBF7] px-3 py-2">
+              <p className="truncate text-[11px] font-medium text-[#52615A]">
+                {trajectorySummary.latest.label} vs Prior Year
+              </p>
+              <p className="mt-0.5 truncate font-mono text-[13px] font-semibold text-[#118253] tabular-nums">
+                {trajectorySummary.delta > 0
+                  ? `+${trajectorySummary.delta}`
+                  : trajectorySummary.delta}{' '}
+                ({trajectorySummary.latest.current} vs {trajectorySummary.latest.prior})
+              </p>
+            </div>
+          </div>
         </section>
 
         {/* Right column: Primary CTA + Live Treatment Status donut */}
@@ -385,7 +430,7 @@ export function DashboardView({
           <button
             type="button"
             onClick={onOpenAddRisk}
-            className="flex h-11 w-full items-center justify-center gap-2 whitespace-nowrap rounded-2xl bg-[#118253] px-4 text-[14px] font-semibold text-white shadow-[var(--shadow-panel)] transition-colors duration-150 hover:bg-[#0D6B43] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#118253]"
+            className="flex h-11 w-full items-center justify-center gap-2 whitespace-nowrap rounded-2xl bg-[#118253] px-4 text-[14px] font-semibold text-white shadow-[var(--shadow-panel)] transition-all duration-150 hover:bg-[#0D6B43] hover:shadow-[0_6px_16px_-6px_rgba(17,130,83,0.45)] active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#118253]"
           >
             <Plus className="h-4 w-4" strokeWidth={2.5} />
             Add New Risk
@@ -831,10 +876,10 @@ export function DashboardView({
                   onClick={() => {
                     if (action.targetView) onNavigate(action.targetView);
                   }}
-                  className={`group flex w-full items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-left transition-colors focus-visible:outline-2 focus-visible:outline-[#118253] ${
+                  className={`group flex w-full items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-left transition-all duration-150 active:scale-[0.995] focus-visible:outline-2 focus-visible:outline-[#118253] ${
                     isPrimary
-                      ? 'border-[#118253] bg-[#118253] text-white hover:bg-[#0C6842]'
-                      : 'border-[#E5EAE7] bg-[#FAFBFB] text-[#141F1A] hover:border-[#118253]/40 hover:bg-[#ECF7F1]'
+                      ? 'border-[#118253] bg-[#118253] text-white hover:bg-[#0C6842] hover:shadow-[0_4px_12px_-4px_rgba(17,130,83,0.4)]'
+                      : 'border-[#E5EAE7] bg-[#FAFBFB] text-[#141F1A] hover:border-[#118253]/40 hover:bg-[#ECF7F1] hover:shadow-[0_4px_12px_-8px_rgba(17,130,83,0.22)]'
                   }`}
                 >
                   <div className="min-w-0">
@@ -1012,7 +1057,7 @@ export function DashboardView({
                 key={item.id}
                 type="button"
                 onClick={() => onNavigate(item.targetView)}
-                className="flex flex-col justify-between rounded-xl border border-[#ECEFED] bg-[#FAFBFB] p-3 text-left transition-colors hover:border-[#118253]/40 hover:bg-[#F5FAF7] focus-visible:outline-2 focus-visible:outline-[#118253]"
+                className="card-interactive flex flex-col justify-between rounded-xl border border-[#ECEFED] bg-[#FAFBFB] p-3 text-left hover:bg-[#F5FAF7] active:translate-y-0 focus-visible:outline-2 focus-visible:outline-[#118253]"
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-mono text-[11.5px] font-semibold text-[#118253]">

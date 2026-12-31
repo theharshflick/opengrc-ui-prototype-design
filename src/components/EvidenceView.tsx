@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  AlertTriangle,
   ArrowRight,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  FileSpreadsheet,
   FileText,
+  Image as ImageIcon,
   Lock,
   RotateCcw,
   Search,
@@ -96,6 +99,36 @@ const EVIDENCE_STATUS_RANK: Record<EvidenceStatus, number> = {
 };
 
 
+const EVIDENCE_ALLOWED_EXTENSIONS = [
+  '.pdf',
+  '.txt',
+  '.eml',
+  '.csv',
+  '.xlsx',
+  '.png',
+  '.jpg',
+  '.jpeg',
+] as const;
+const EVIDENCE_ACCEPT_ATTR = EVIDENCE_ALLOWED_EXTENSIONS.join(',');
+const EVIDENCE_MAX_FILE_BYTES = 10 * 1024 * 1024; // 10 MB
+const EVIDENCE_TEXT_EXTRACTABLE_EXTS = new Set(['.pdf', '.txt', '.eml', '.csv']);
+const EVIDENCE_IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg']);
+
+function getFileExtension(name: string): string {
+  const trimmed = name.trim().toLowerCase();
+  const dotIdx = trimmed.lastIndexOf('.');
+  if (dotIdx <= 0 || dotIdx === trimmed.length - 1) return '';
+  return trimmed.slice(dotIdx);
+}
+
+interface SelectedFileMeta {
+  name: string;
+  sizeBytes: number;
+  mimeType: string;
+  ext: string;
+  previewUrl: string | null;
+}
+
 interface UploadOrSubmitModalProps {
   isOpen: boolean;
   mode: 'create' | 'submit';
@@ -134,6 +167,7 @@ function EvidenceUploadModal({
   const [fileSize, setFileSize] = useState('');
   const [submissionNote, setSubmissionNote] = useState('');
   const [initialStatus, setInitialStatus] = useState<'Pending' | 'Submitted'>('Submitted');
+  const [selectedFileMeta, setSelectedFileMeta] = useState<SelectedFileMeta | null>(null);
   const [errors, setErrors] = useState<{
     title?: string;
     controlId?: string;
@@ -141,6 +175,20 @@ function EvidenceUploadModal({
     fileName?: string;
     submissionNote?: string;
   }>({});
+  const previewUrlRef = useRef<string | null>(null);
+
+  const revokePreviewUrl = useCallback(() => {
+    if (previewUrlRef.current) {
+      URL.revokeObjectURL(previewUrlRef.current);
+      previewUrlRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      revokePreviewUrl();
+    };
+  }, [revokePreviewUrl]);
 
   const openerRef = useRef<HTMLElement | null>(null);
   const firstInputRef = useRef<HTMLInputElement>(null);
@@ -186,18 +234,22 @@ function EvidenceUploadModal({
       setSubmissionNote('');
       setInitialStatus('Submitted');
     }
+    revokePreviewUrl();
+    setSelectedFileMeta(null);
     setErrors({});
     window.setTimeout(() => firstInputRef.current?.focus(), 0);
 
     return () => {
       openerRef.current?.focus?.();
     };
-  }, [availableProjectIds, controls, isOpen, mode, projects, target]);
+  }, [availableProjectIds, controls, isOpen, mode, projects, revokePreviewUrl, target]);
 
   const handleClose = useCallback(() => {
+    revokePreviewUrl();
+    setSelectedFileMeta(null);
     setErrors({});
     onClose();
-  }, [onClose]);
+  }, [onClose, revokePreviewUrl]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -213,10 +265,35 @@ function EvidenceUploadModal({
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    revokePreviewUrl();
+    const ext = getFileExtension(file.name);
+    const isImageFile =
+      file.type.startsWith('image/') && EVIDENCE_IMAGE_EXTS.has(ext);
+    const nextUrl = isImageFile ? URL.createObjectURL(file) : null;
+    if (nextUrl) previewUrlRef.current = nextUrl;
+
+    setSelectedFileMeta({
+      name: file.name,
+      sizeBytes: file.size,
+      mimeType: file.type,
+      ext,
+      previewUrl: nextUrl,
+    });
     setFileName(file.name);
     setFileSize(formatFileSize(file.size));
     if (errors.fileName) setErrors((p) => ({ ...p, fileName: undefined }));
   };
+
+  const activeFileExt = getFileExtension(selectedFileMeta?.name || fileName);
+  const isAllowedExtension =
+    !activeFileExt ||
+    (EVIDENCE_ALLOWED_EXTENSIONS as readonly string[]).includes(activeFileExt);
+  const isFileOversized =
+    selectedFileMeta !== null &&
+    selectedFileMeta.sizeBytes > EVIDENCE_MAX_FILE_BYTES;
+  const isUnsupportedSelectedFile =
+    selectedFileMeta !== null && !isAllowedExtension;
+  const hasPreviewSubject = Boolean(selectedFileMeta || fileName.trim().length > 0);
 
   const handleControlChange = (nextId: string) => {
     setControlId(nextId);
@@ -320,13 +397,13 @@ function EvidenceUploadModal({
         type="button"
         onClick={handleClose}
         aria-label="Close evidence upload modal backdrop"
-        className="fixed inset-0 bg-[#141F1A]/35 backdrop-blur-[1px]"
+        className="animate-backdrop-enter fixed inset-0 bg-[#141F1A]/35 backdrop-blur-[1px]"
       />
 
       <form
         onSubmit={handleSubmit}
         noValidate
-        className="relative z-10 flex max-h-[90dvh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-[#E5EAE7] bg-white shadow-xl"
+        className="animate-modal-enter relative z-10 flex max-h-[90dvh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-[#E5EAE7] bg-white shadow-xl"
       >
         <div className="flex shrink-0 items-start justify-between gap-4 border-b border-[#E5EAE7] px-5 py-4 sm:px-6">
           <div className="min-w-0">
@@ -492,9 +569,65 @@ function EvidenceUploadModal({
                 <input
                   id="evd-file-picker"
                   type="file"
+                  accept={EVIDENCE_ACCEPT_ATTR}
+                  aria-describedby="evd-file-constraints"
                   onChange={handleFileChange}
                   className="block w-full rounded-xl border border-dashed border-[#C7D3CC] bg-[#FAFBFB] px-3 py-2.5 text-[12.5px] text-[#37463F] file:mr-3 file:rounded-lg file:border-0 file:bg-[#ECF7F1] file:px-3 file:py-1.5 file:text-[12px] file:font-semibold file:text-[#0B6B42] hover:file:bg-[#D9F1E4]"
                 />
+                <p
+                  id="evd-file-constraints"
+                  className="text-[11.5px] leading-snug text-[#65756E]"
+                >
+                  Supported types:{' '}
+                  <span className="font-medium text-[#35463E]">
+                    PDF, TXT, EML, CSV, XLSX, PNG, JPG/JPEG
+                  </span>{' '}
+                  · Max size:{' '}
+                  <span className="font-mono font-medium text-[#35463E] tabular-nums">
+                    10 MB
+                  </span>
+                  . Frontend hints only — authoritative validation runs server-side.
+                </p>
+
+                {isFileOversized && selectedFileMeta && (
+                  <div
+                    role="alert"
+                    aria-live="polite"
+                    className="animate-section-expand flex items-start gap-2 rounded-xl border border-[#F5C2C0] bg-[#FEF3F2] px-3.5 py-2.5 text-[12px] leading-snug text-[#912018]"
+                  >
+                    <AlertTriangle
+                      className="mt-0.5 h-4 w-4 shrink-0 text-[#B42318]"
+                      strokeWidth={2}
+                      aria-hidden="true"
+                    />
+                    <span>
+                      <strong className="font-semibold">
+                        Exceeds 10 MB limit ({formatFileSize(selectedFileMeta.sizeBytes)}):
+                      </strong>{' '}
+                      In production, the backend rejects files larger than 10 MB. This is a demo UI warning only and not authoritative security validation.
+                    </span>
+                  </div>
+                )}
+
+                {isUnsupportedSelectedFile && (
+                  <div
+                    role="alert"
+                    aria-live="polite"
+                    className="animate-section-expand flex items-start gap-2 rounded-xl border border-[#F2CF8C] bg-[#FEF7E8] px-3.5 py-2.5 text-[12px] leading-snug text-[#7A4904]"
+                  >
+                    <AlertTriangle
+                      className="mt-0.5 h-4 w-4 shrink-0 text-[#9A5B06]"
+                      strokeWidth={2}
+                      aria-hidden="true"
+                    />
+                    <span>
+                      <strong className="font-semibold">
+                        Unsupported file type ({activeFileExt || 'unknown'}):
+                      </strong>{' '}
+                      Select PDF, TXT, EML, CSV, XLSX, PNG, or JPG/JPEG. Demo hint only — content-based validation runs server-side.
+                    </span>
+                  </div>
+                )}
               </div>
 
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
@@ -510,7 +643,12 @@ function EvidenceUploadModal({
                       type="text"
                       value={fileName}
                       onChange={(e) => {
-                        setFileName(e.target.value);
+                        const nextName = e.target.value;
+                        if (selectedFileMeta && nextName !== selectedFileMeta.name) {
+                          revokePreviewUrl();
+                          setSelectedFileMeta(null);
+                        }
+                        setFileName(nextName);
                         if (errors.fileName) {
                           setErrors((p) => ({ ...p, fileName: undefined }));
                         }
@@ -532,6 +670,74 @@ function EvidenceUploadModal({
                   />
                 </FormField>
               </div>
+
+              {hasPreviewSubject && (
+                <div
+                  aria-label="Simulated file preview"
+                  className="animate-section-expand rounded-xl border border-[#E2E8E5] bg-[#FAFBFB] p-3"
+                >
+                  <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11.5px] font-semibold uppercase tracking-[0.05em] text-[#52615A]">
+                      Inline Preview (Demo)
+                    </span>
+                    <span className="rounded-md border border-[#DCE4DF] bg-white px-2 py-0.5 font-mono text-[10.5px] font-semibold uppercase text-[#37463F]">
+                      {activeFileExt ? activeFileExt.slice(1) : 'FILE'}
+                    </span>
+                  </div>
+
+                  {selectedFileMeta?.previewUrl &&
+                  EVIDENCE_IMAGE_EXTS.has(selectedFileMeta.ext) ? (
+                    <div className="space-y-2">
+                      <div className="flex max-h-44 items-center justify-center overflow-hidden rounded-lg border border-[#E5EAE7] bg-white p-1.5">
+                        <img
+                          src={selectedFileMeta.previewUrl}
+                          alt={`Local preview of ${selectedFileMeta.name}`}
+                          className="max-h-40 w-auto max-w-full rounded object-contain"
+                        />
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px] text-[#5C6B64]">
+                        <span className="truncate font-mono text-[#141F1A]">
+                          {selectedFileMeta.name}
+                        </span>
+                        <span className="shrink-0 font-mono tabular-nums">
+                          {fileSize || formatFileSize(selectedFileMeta.sizeBytes)}
+                        </span>
+                      </div>
+                      <p className="text-[11px] leading-snug text-[#6C7B74]">
+                        Local browser image preview only — no image reading, OCR, malware scanning, or server upload is performed.
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="flex items-start gap-3 rounded-lg border border-[#E5EAE7] bg-white p-3">
+                      <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-[#ECF7F1] text-[#0C6842]">
+                        {activeFileExt === '.xlsx' || activeFileExt === '.csv' ? (
+                          <FileSpreadsheet className="h-5 w-5" strokeWidth={1.9} />
+                        ) : EVIDENCE_IMAGE_EXTS.has(activeFileExt) ? (
+                          <ImageIcon className="h-5 w-5" strokeWidth={1.9} />
+                        ) : (
+                          <FileText className="h-5 w-5" strokeWidth={1.9} />
+                        )}
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate font-mono text-[12px] font-semibold text-[#141F1A]">
+                          {selectedFileMeta?.name || fileName.trim()}
+                        </p>
+                        <p className="mt-0.5 text-[11.5px] text-[#5C6B64] tabular-nums">
+                          {fileSize.trim() || 'Size not specified'}
+                          {activeFileExt ? ` · ${activeFileExt.slice(1).toUpperCase()}` : ''}
+                          {' · '}
+                          Preview unavailable in static prototype
+                        </p>
+                        <p className="mt-1 text-[11px] leading-snug text-[#6C7B74]">
+                          {EVIDENCE_TEXT_EXTRACTABLE_EXTS.has(activeFileExt)
+                            ? 'Server-side inline preview and text extraction (PDF, TXT, EML, CSV only; no OCR) are handled by the Django backend.'
+                            : 'No file content is parsed, extracted, scanned, or uploaded in this static prototype.'}
+                        </p>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
             </>
           )}
 
@@ -555,7 +761,7 @@ function EvidenceUploadModal({
                 }
               }}
               placeholder="Summarize artifact coverage, period, or attestation details..."
-              className="w-full resize-none rounded-xl border border-[#DFE6E2] bg-[#FAFBFB] px-3.5 py-2.5 text-[13.5px] text-[#141F1A] placeholder-[#8A9791] focus:border-[#118253] focus:bg-white focus:outline-none"
+              className="w-full resize-none rounded-xl border border-[#DFE6E2] bg-[#FAFBFB] px-3.5 py-2.5 text-[13.5px] text-[#141F1A] placeholder-[#65756E] focus:border-[#118253] focus:bg-white focus:outline-none"
             />
           </FormField>
         </div>
@@ -977,7 +1183,7 @@ export function EvidenceView({
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Search evidence..."
               aria-label="Search evidence artifacts"
-              className="h-9 w-full rounded-xl border border-[#DFE6E2] bg-[#FAFBFB] pl-8 pr-7 text-[13px] text-[#141F1A] placeholder-[#788780] transition-colors focus:border-[#118253] focus:bg-white focus:outline-none"
+              className="h-9 w-full rounded-xl border border-[#DFE6E2] bg-[#FAFBFB] pl-8 pr-7 text-[13px] text-[#141F1A] placeholder-[#65756E] transition-colors focus:border-[#118253] focus:bg-white focus:outline-none"
             />
             {query && (
               <button
@@ -1052,7 +1258,7 @@ export function EvidenceView({
               <div
                 role="dialog"
                 aria-label="More evidence filters"
-                className="absolute right-0 z-30 mt-2 w-[380px] max-w-[calc(100vw-2rem)] rounded-2xl border border-[#DFE6E2] bg-white p-4 shadow-[0_12px_32px_rgba(20,31,26,0.12)] sm:w-[420px]"
+                className="animate-dropdown-enter absolute right-0 z-30 mt-2 w-[380px] max-w-[calc(100vw-2rem)] rounded-2xl border border-[#DFE6E2] bg-white p-4 shadow-[0_12px_32px_rgba(20,31,26,0.12)] sm:w-[420px]"
               >
                 <div className="flex items-center justify-between gap-2 border-b border-[#EEF2F0] pb-2.5">
                   <div className="flex items-center gap-2">
@@ -1277,7 +1483,7 @@ export function EvidenceView({
 
         {/* Mobile Expandable Filter Panel */}
         {isMobileFiltersOpen && (
-          <div className="mt-2.5 space-y-2.5 border-t border-[#EEF2F0] pt-2.5 md:hidden">
+          <div className="animate-section-expand mt-2.5 space-y-2.5 border-t border-[#EEF2F0] pt-2.5 md:hidden">
             <div>
               <span className="mb-1.5 block text-[11.5px] font-medium text-[#52615A]">
                 Status
@@ -1448,6 +1654,7 @@ export function EvidenceView({
 
       {/* Evidence Table Card */}
       <section className="overflow-hidden rounded-2xl border border-[#E5EAE7] bg-white shadow-[var(--shadow-panel)]">
+        <div key={statusTab} className="animate-tab-enter">
         {filteredEvidence.length === 0 ? (
           <EmptyState
             icon={FileText}
@@ -1474,30 +1681,30 @@ export function EvidenceView({
           />
         ) : (
           <>
-            {/* Tablet & Desktop Table — zero horizontal scroll */}
-            <div className="hidden md:block">
+            {/* Tablet & Desktop Table — balanced widths so dates never clip */}
+            <div className="hidden overflow-x-auto subtle-scroll md:block">
               <table className="w-full table-fixed border-collapse text-left">
                 <thead>
                   <tr className="border-b border-[#ECEFED] bg-[#F7F9F8] text-[11.5px] font-semibold text-[#5C6B64]">
-                    <th className="w-[14%] py-2.5 pl-3.5 pr-2 xl:w-[11%] xl:pl-5">
+                    <th className="w-[13%] py-2.5 pl-3.5 pr-2 xl:w-[11%] xl:pl-5">
                       Artifact ID
                     </th>
-                    <th className="w-[38%] px-2.5 py-2.5 xl:w-[29%]">
+                    <th className="w-[32%] px-2.5 py-2.5 xl:w-[25%]">
                       Document Title
                     </th>
-                    <th className="hidden px-2.5 py-2.5 xl:table-cell xl:w-[11%]">
+                    <th className="hidden px-2.5 py-2.5 xl:table-cell xl:w-[9%]">
                       Control
                     </th>
-                    <th className="hidden px-2.5 py-2.5 xl:table-cell xl:w-[12%]">
+                    <th className="hidden px-2.5 py-2.5 xl:table-cell xl:w-[11%]">
                       Type
                     </th>
-                    <th className="w-[17%] px-2 py-2.5 xl:w-[13%]">
+                    <th className="w-[16%] px-2 py-2.5 xl:w-[13%]">
                       Contributor
                     </th>
                     <th className="w-[17%] px-2 py-2.5 xl:w-[13%]">
                       Status
                     </th>
-                    <th className="w-[14%] py-2.5 pl-1.5 pr-3.5 text-right xl:w-[11%] xl:pr-5">
+                    <th className="w-[22%] py-2.5 pl-1.5 pr-3.5 text-right xl:w-[18%] xl:pr-5">
                       Date
                     </th>
                   </tr>
@@ -1609,9 +1816,10 @@ export function EvidenceView({
 
                         <td className="py-2.5 pl-1.5 pr-3.5 text-right xl:pr-5">
                           <p
+                            title={displayDate}
                             className={`whitespace-nowrap font-mono text-[11.5px] tabular-nums ${
                               evd.status === 'Pending'
-                                ? 'text-[#9A5B06]'
+                                ? 'font-medium text-[#9A5B06]'
                                 : 'text-[#52615A]'
                             }`}
                           >
@@ -1782,6 +1990,7 @@ export function EvidenceView({
             </nav>
           </>
         )}
+        </div>
       </section>
 
       {/* Evidence Details & Review Centered Modal (accessible to all roles in scope) */}
@@ -1824,9 +2033,9 @@ export function EvidenceView({
               type="button"
               onClick={closeDetails}
               aria-label="Close evidence details backdrop"
-              className="fixed inset-0 bg-[#141F1A]/35 backdrop-blur-[1px]"
+              className="animate-backdrop-enter fixed inset-0 bg-[#141F1A]/35 backdrop-blur-[1px]"
             />
-            <div className="relative z-10 flex max-h-[90dvh] w-full max-w-[580px] flex-col overflow-hidden rounded-2xl border border-[#E5EAE7] bg-white shadow-xl">
+            <div className="animate-modal-enter relative z-10 flex max-h-[90dvh] w-full max-w-[580px] flex-col overflow-hidden rounded-2xl border border-[#E5EAE7] bg-white shadow-xl">
               <div className="flex shrink-0 items-start justify-between gap-4 border-b border-[#E5EAE7] px-5 py-4 sm:px-6">
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
@@ -1910,7 +2119,7 @@ export function EvidenceView({
                 <div className="rounded-xl border border-[#E5EAE7] bg-white p-3.5">
                   <div className="flex items-center justify-between gap-3">
                     <div className="flex min-w-0 items-center gap-2.5">
-                      <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[#ECF7F1] text-[#118253]">
+                      <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[#ECF7F1] text-[#0C6842]">
                         <FileText className="h-4.5 w-4.5" strokeWidth={1.9} />
                       </div>
                       <div className="min-w-0">
@@ -2055,7 +2264,7 @@ export function EvidenceView({
                               if (reviewError) setReviewError('');
                             }}
                             placeholder="Document verification findings or explain required revisions..."
-                            className="w-full resize-none rounded-xl border border-[#DFE6E2] bg-white px-3 py-2 text-[13px] text-[#141F1A] placeholder-[#8A9791] focus:border-[#118253] focus:outline-none"
+                            className="w-full resize-none rounded-xl border border-[#DFE6E2] bg-white px-3 py-2 text-[13px] text-[#141F1A] placeholder-[#65756E] focus:border-[#118253] focus:outline-none"
                           />
                         </FormField>
                         <div className="flex flex-wrap items-center justify-end gap-2">

@@ -1,27 +1,45 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowRight,
+  CheckCircle2,
   ChevronLeft,
   ChevronRight,
   ClipboardCheck,
+  Layers,
   Lock,
   Pencil,
+  ShieldCheck,
   X,
 } from 'lucide-react';
 import type {
   ControlItem,
   ControlTestItem,
   ControlTestResult,
+  ControlTestSampleRow,
+  ControlTestSampleStatus,
   EvidenceItem,
+  HistoryEntry,
   NavItemId,
   ProjectItem,
 } from '../types/grc';
+import { getRecordHistory } from '../data/historyData';
+import { HistoryTimeline, RecordDetailTabs } from './HistoryTimeline';
+import type { RecordDetailTabId } from './HistoryTimeline';
 import { RISK_OWNERS, PROTOTYPE_TODAY_ISO, formatShortDate } from '../utils/risk';
 import {
   COMPLETED_TEST_RESULTS,
+  MAX_DEMO_SAMPLE_GRID_ROWS,
+  SAMPLE_STATUS_OPTIONS,
   TEST_CYCLES,
   TEST_RESULTS,
+  buildSampleRows,
+  canReviewerSignOffTest,
+  getOpenReviewNotes,
+  hasAnyTestSignOff,
+  isTestPublished,
   resolveControlForRecord,
+  sampleRowsEqual,
 } from '../utils/testing';
 import {
   EmptyState,
@@ -44,6 +62,7 @@ interface ControlTestingViewProps {
   projects: ProjectItem[];
   projectNameById: Map<string, string>;
   evidence: EvidenceItem[];
+  historyEntries?: HistoryEntry[];
   allowedViewIds: Set<NavItemId>;
   scopeLabel?: string;
   canCreateControlTests: boolean;
@@ -55,11 +74,21 @@ interface ControlTestingViewProps {
   isCreateModalOpen: boolean;
   onCloseCreateModal: () => void;
   onSaveTest: (test: ControlTestItem, mode: 'create' | 'edit') => void;
+  onBulkCreateTests?: (tests: ControlTestItem[]) => void;
   onUpdateTestOutcome: (
     testId: string,
     result: ControlTestResult,
-    details: { notes?: string; exceptionSummary?: string; reviewer?: string },
+    details: {
+      notes?: string;
+      exceptionSummary?: string;
+      reviewer?: string;
+      effectiveWithExceptions?: boolean;
+      effectiveWithExceptionsJustification?: string;
+    },
   ) => void;
+  onUpdateTestSamples?: (testId: string, samples: ControlTestSampleRow[]) => void;
+  onSignOffTest?: (testId: string, role: 'preparer' | 'reviewer') => void;
+  onToggleReviewNoteStatus?: (testId: string, noteId: string) => void;
   onNavigate: (view: NavItemId) => void;
 }
 
@@ -94,6 +123,13 @@ const EVIDENCE_TONE: Record<EvidenceItem['status'], BadgeTone> = {
   'Under Review': 'indigo',
   Accepted: 'success',
   Rejected: 'danger',
+};
+
+const SAMPLE_STATUS_TONE: Record<ControlTestSampleStatus, BadgeTone> = {
+  Pending: 'neutral',
+  Pass: 'success',
+  Exception: 'danger',
+  'N/A': 'info',
 };
 
 
@@ -135,7 +171,12 @@ function ControlTestFormModal({
   const [tester, setTester] = useState<string>(effectiveOwners[0] ?? RISK_OWNERS[0]);
   const [sampleSize, setSampleSize] = useState<number>(10);
   const [sampleDetails, setSampleDetails] = useState('');
+  const [dueDate, setDueDate] = useState('2027-01-31');
   const [result, setResult] = useState<ControlTestResult>('Not Tested');
+  const [effectiveWithExceptions, setEffectiveWithExceptions] = useState(false);
+  const [effectiveWithExceptionsJustification, setEffectiveWithExceptionsJustification] =
+    useState('');
+  const [editReason, setEditReason] = useState('');
   const [notes, setNotes] = useState('');
   const [exceptionSummary, setExceptionSummary] = useState('');
   const [evidenceIds, setEvidenceIds] = useState<string[]>([]);
@@ -145,6 +186,8 @@ function ControlTestFormModal({
     sampleSize?: string;
     testingRound?: string;
     exceptionSummary?: string;
+    effectiveWithExceptionsJustification?: string;
+    editReason?: string;
   }>({});
 
   const firstInputRef = useRef<HTMLSelectElement>(null);
@@ -179,7 +222,13 @@ function ControlTestFormModal({
       setTester(initialTest.tester);
       setSampleSize(initialTest.sampleSize);
       setSampleDetails(initialTest.sampleDetails ?? '');
+      setDueDate(initialTest.dueDate ?? '');
       setResult(initialTest.result);
+      setEffectiveWithExceptions(Boolean(initialTest.effectiveWithExceptions));
+      setEffectiveWithExceptionsJustification(
+        initialTest.effectiveWithExceptionsJustification ?? '',
+      );
+      setEditReason('');
       setNotes(initialTest.notes ?? '');
       setExceptionSummary(initialTest.exceptionSummary ?? '');
       setEvidenceIds(initialTest.evidenceIds ?? []);
@@ -201,9 +250,13 @@ function ControlTestFormModal({
       setCycle(TEST_CYCLES[0]);
       setTestingRound(1);
       setTester(currentActorName || effectiveOwners[0] || RISK_OWNERS[0]);
-      setSampleSize(15);
+      setSampleSize(10);
       setSampleDetails('');
+      setDueDate('2027-01-31');
       setResult('Not Tested');
+      setEffectiveWithExceptions(false);
+      setEffectiveWithExceptionsJustification('');
+      setEditReason('');
       setNotes('');
       setExceptionSummary('');
       setEvidenceIds([]);
@@ -299,12 +352,27 @@ function ControlTestFormModal({
     if (!Number.isFinite(testingRound) || testingRound < 1) {
       nextErrors.testingRound = 'Round must be 1 or greater.';
     }
+    const isEditingPublished =
+      mode === 'edit' && Boolean(initialTest && isTestPublished(initialTest));
+
     if (
       (result === 'Fail' || result === 'Partial') &&
       exceptionSummary.trim().length < 8
     ) {
       nextErrors.exceptionSummary =
         'Describe the exception or gap (at least 8 characters) for Fail or Partial results.';
+    }
+    if (
+      result === 'Pass' &&
+      effectiveWithExceptions &&
+      effectiveWithExceptionsJustification.trim().length < 8
+    ) {
+      nextErrors.effectiveWithExceptionsJustification =
+        'Written justification is required (at least 8 characters) for Effective with Exceptions.';
+    }
+    if (isEditingPublished && editReason.trim().length < 5) {
+      nextErrors.editReason =
+        'A written reason is required when editing a published test (at least 5 characters).';
     }
 
     if (Object.keys(nextErrors).length > 0) {
@@ -333,6 +401,7 @@ function ControlTestFormModal({
           : undefined,
       sampleSize: Math.round(sampleSize),
       sampleDetails: sampleDetails.trim() || undefined,
+      dueDate: dueDate || undefined,
       result,
       testedDate:
         result === 'Not Tested'
@@ -349,11 +418,28 @@ function ControlTestFormModal({
           ? exceptionSummary.trim()
           : exceptionSummary.trim() || undefined,
       evidenceIds,
+      reviewNotes: initialTest?.reviewNotes,
+      published: isEditingPublished || isCompleted || result === 'In Review',
+      effectiveWithExceptions:
+        result === 'Pass' ? effectiveWithExceptions : false,
+      effectiveWithExceptionsJustification:
+        result === 'Pass' && effectiveWithExceptions
+          ? effectiveWithExceptionsJustification.trim()
+          : undefined,
+      samples: initialTest?.samples,
+      preparerSignOff: initialTest?.preparerSignOff,
+      reviewerSignOff: initialTest?.reviewerSignOff,
+      lastEditReason: isEditingPublished ? editReason.trim() : initialTest?.lastEditReason,
     };
 
     onSave(saved, mode);
     handleClose();
   };
+
+  const isEditingPublished =
+    mode === 'edit' && Boolean(initialTest && isTestPublished(initialTest));
+  const hasExistingSignOffs =
+    mode === 'edit' && Boolean(initialTest && hasAnyTestSignOff(initialTest));
 
   const testerOptions = Array.from(
     new Set([tester, currentActorName, ...effectiveOwners]),
@@ -370,13 +456,13 @@ function ControlTestFormModal({
         type="button"
         onClick={handleClose}
         aria-label="Close control test modal backdrop"
-        className="fixed inset-0 bg-[#141F1A]/35 backdrop-blur-[1px]"
+        className="animate-backdrop-enter fixed inset-0 bg-[#141F1A]/35 backdrop-blur-[1px]"
       />
 
       <form
         onSubmit={handleSubmit}
         noValidate
-        className="relative z-10 flex max-h-[90dvh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-[#E5EAE7] bg-white shadow-xl"
+        className="animate-modal-enter relative z-10 flex max-h-[90dvh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-[#E5EAE7] bg-white shadow-xl"
       >
         <div className="flex shrink-0 items-start justify-between gap-4 border-b border-[#E5EAE7] px-5 py-4 sm:px-6">
           <div>
@@ -403,6 +489,25 @@ function ControlTestFormModal({
         </div>
 
         <div className="subtle-scroll flex-1 space-y-4 overflow-y-auto px-5 py-4 sm:px-6">
+          {isEditingPublished && (
+            <div
+              role="alert"
+              className="flex items-start gap-2 rounded-xl border border-[#F2DCAB] bg-[#FFFBEB] px-3.5 py-2.5 text-[12px] leading-relaxed text-[#92400E]"
+            >
+              <AlertTriangle
+                className="mt-0.5 h-4 w-4 shrink-0 text-[#B45309]"
+                strokeWidth={2}
+                aria-hidden="true"
+              />
+              <span>
+                <strong>Published test edit:</strong> Modifying a published test requires a
+                written audit reason below.
+                {hasExistingSignOffs &&
+                  ' Saving substantive changes will also clear existing preparer/reviewer sign-offs.'}
+              </span>
+            </div>
+          )}
+
           <FormField id="test-control" label="Control" error={errors.controlId}>
             <select
               ref={firstInputRef}
@@ -418,6 +523,18 @@ function ControlTestFormModal({
               ))}
             </select>
           </FormField>
+
+          {selectedControl && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E5EAE7] bg-[#F7FAF8] px-3.5 py-2.5 text-[12px]">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-medium text-[#52615A]">Control frequency:</span>
+                <StatusBadge label={selectedControl.frequency} tone="info" />
+              </div>
+              <span className="text-[11.5px] text-[#65756E]">
+                Sample size mapping not defined in approved docs — enter manually.
+              </span>
+            </div>
+          )}
 
           <fieldset>
             <legend className="mb-1.5 text-[13px] font-medium text-[#2A3831]">
@@ -524,26 +641,101 @@ function ControlTestFormModal({
               </select>
             </FormField>
 
-            <FormField id="test-result" label="Outcome / Status">
-              <select
-                id="test-result"
-                value={result}
-                onChange={(e) => {
-                  setResult(e.target.value as ControlTestResult);
-                  if (errors.exceptionSummary) {
-                    setErrors((p) => ({ ...p, exceptionSummary: undefined }));
-                  }
-                }}
-                className={SELECT_CLASS}
-              >
-                {TEST_RESULTS.map((r) => (
-                  <option key={r} value={r}>
-                    {r}
-                  </option>
-                ))}
-              </select>
+            <FormField id="test-due-date" label="Due date">
+              <input
+                id="test-due-date"
+                type="date"
+                value={dueDate}
+                onChange={(e) => setDueDate(e.target.value)}
+                className={`${INPUT_CLASS} font-mono`}
+              />
             </FormField>
           </div>
+
+          <FormField id="test-result" label="Outcome / Status">
+            <select
+              id="test-result"
+              value={result}
+              onChange={(e) => {
+                const next = e.target.value as ControlTestResult;
+                setResult(next);
+                if (next !== 'Pass') {
+                  setEffectiveWithExceptions(false);
+                }
+                if (
+                  errors.exceptionSummary ||
+                  errors.effectiveWithExceptionsJustification
+                ) {
+                  setErrors((p) => ({
+                    ...p,
+                    exceptionSummary: undefined,
+                    effectiveWithExceptionsJustification: undefined,
+                  }));
+                }
+              }}
+              className={SELECT_CLASS}
+            >
+              {TEST_RESULTS.map((r) => (
+                <option key={r} value={r}>
+                  {r}
+                </option>
+              ))}
+            </select>
+          </FormField>
+
+          {result === 'Pass' && (
+            <div className="space-y-3 rounded-xl border border-[#DCE4DF] bg-[#FAFBFB] p-3.5">
+              <label className="flex cursor-pointer items-start gap-2.5 text-[12.5px] font-medium text-[#141F1A]">
+                <input
+                  id="test-eff-exc-toggle"
+                  type="checkbox"
+                  checked={effectiveWithExceptions}
+                  onChange={(e) => {
+                    setEffectiveWithExceptions(e.target.checked);
+                    if (!e.target.checked && errors.effectiveWithExceptionsJustification) {
+                      setErrors((p) => ({
+                        ...p,
+                        effectiveWithExceptionsJustification: undefined,
+                      }));
+                    }
+                  }}
+                  className="mt-0.5 h-4 w-4 shrink-0 accent-[#118253]"
+                />
+                <span>
+                  Effective with Exceptions
+                  <span className="mt-0.5 block text-[11.5px] font-normal text-[#65756E]">
+                    Requires a written justification explaining why the control remains effective despite noted exceptions.
+                  </span>
+                </span>
+              </label>
+
+              {effectiveWithExceptions && (
+                <FormField
+                  id="test-eff-exc-justification"
+                  label="Effective with Exceptions justification (required)"
+                  error={errors.effectiveWithExceptionsJustification}
+                >
+                  <textarea
+                    id="test-eff-exc-justification"
+                    rows={2}
+                    value={effectiveWithExceptionsJustification}
+                    onChange={(e) => {
+                      setEffectiveWithExceptionsJustification(e.target.value);
+                      if (errors.effectiveWithExceptionsJustification) {
+                        setErrors((p) => ({
+                          ...p,
+                          effectiveWithExceptionsJustification: undefined,
+                        }));
+                      }
+                    }}
+                    placeholder="Document compensating controls, low severity, or why the exception does not affect effectiveness..."
+                    aria-required="true"
+                    className="w-full resize-none rounded-xl border border-[#DFE6E2] bg-white px-3.5 py-2 text-[13px] text-[#141F1A] placeholder-[#65756E] focus:border-[#118253] focus:outline-none"
+                  />
+                </FormField>
+              )}
+            </div>
+          )}
 
           <FormField id="test-sample-details" label="Sample selection details">
             <input
@@ -563,7 +755,7 @@ function ControlTestFormModal({
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
               placeholder="Outline test steps performed and observations..."
-              className="w-full resize-none rounded-xl border border-[#DFE6E2] bg-[#FAFBFB] px-3.5 py-2.5 text-[13.5px] text-[#141F1A] placeholder-[#8A9791] focus:border-[#118253] focus:bg-white focus:outline-none"
+              className="w-full resize-none rounded-xl border border-[#DFE6E2] bg-[#FAFBFB] px-3.5 py-2.5 text-[13.5px] text-[#141F1A] placeholder-[#65756E] focus:border-[#118253] focus:bg-white focus:outline-none"
             />
           </FormField>
 
@@ -587,9 +779,32 @@ function ControlTestFormModal({
                 }
               }}
               placeholder="Detail any control exceptions, sample failures, or follow-up items..."
-              className="w-full resize-none rounded-xl border border-[#DFE6E2] bg-[#FAFBFB] px-3.5 py-2.5 text-[13.5px] text-[#141F1A] placeholder-[#8A9791] focus:border-[#118253] focus:bg-white focus:outline-none"
+              className="w-full resize-none rounded-xl border border-[#DFE6E2] bg-[#FAFBFB] px-3.5 py-2.5 text-[13.5px] text-[#141F1A] placeholder-[#65756E] focus:border-[#118253] focus:bg-white focus:outline-none"
             />
           </FormField>
+
+          {isEditingPublished && (
+            <FormField
+              id="test-edit-reason"
+              label="Reason for editing published test (required)"
+              error={errors.editReason}
+            >
+              <textarea
+                id="test-edit-reason"
+                rows={2}
+                value={editReason}
+                onChange={(e) => {
+                  setEditReason(e.target.value);
+                  if (errors.editReason) {
+                    setErrors((p) => ({ ...p, editReason: undefined }));
+                  }
+                }}
+                placeholder="Explain why sample size, due date, or test details are being updated..."
+                aria-required="true"
+                className="w-full resize-none rounded-xl border border-[#F2DCAB] bg-[#FFFBEB] px-3.5 py-2 text-[13px] text-[#141F1A] placeholder-[#65756E] focus:border-[#B45309] focus:bg-white focus:outline-none"
+              />
+            </FormField>
+          )}
 
           <fieldset>
             <legend className="mb-1.5 text-[13px] font-medium text-[#2A3831]">
@@ -659,12 +874,432 @@ function ControlTestFormModal({
   );
 }
 
+interface BulkCreateTestsModalProps {
+  isOpen: boolean;
+  controls: ControlItem[];
+  tests: ControlTestItem[];
+  nextSequenceNumber: number;
+  currentActorName: string;
+  ownerOptions?: string[];
+  onClose: () => void;
+  onCreateBulk: (createdTests: ControlTestItem[]) => void;
+}
+
+function BulkCreateTestsModal({
+  isOpen,
+  controls,
+  tests,
+  nextSequenceNumber,
+  currentActorName,
+  ownerOptions,
+  onClose,
+  onCreateBulk,
+}: BulkCreateTestsModalProps) {
+  const effectiveOwners = useMemo(
+    () => (ownerOptions && ownerOptions.length > 0 ? ownerOptions : Array.from(RISK_OWNERS)),
+    [ownerOptions],
+  );
+  const [step, setStep] = useState<'select' | 'confirm'>('select');
+  const [selectedControlIds, setSelectedControlIds] = useState<string[]>([]);
+  const [cycle, setCycle] = useState<string>(TEST_CYCLES[0]);
+  const [testingRound, setTestingRound] = useState<number>(1);
+  const [tester, setTester] = useState<string>(currentActorName || effectiveOwners[0] || RISK_OWNERS[0]);
+  const [sampleSize, setSampleSize] = useState<number>(10);
+  const [dueDate, setDueDate] = useState('2027-01-31');
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setStep('select');
+    setSelectedControlIds([]);
+    setCycle(TEST_CYCLES[0]);
+    setTestingRound(1);
+    setTester(currentActorName || effectiveOwners[0] || RISK_OWNERS[0]);
+    setSampleSize(10);
+    setDueDate('2027-01-31');
+    setError('');
+  }, [currentActorName, effectiveOwners, isOpen]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleEsc);
+    return () => window.removeEventListener('keydown', handleEsc);
+  }, [isOpen, onClose]);
+
+  if (!isOpen) return null;
+
+  const selectedControls = controls.filter((c) => selectedControlIds.includes(c.id));
+  const existingCountForControl = (controlId: string) =>
+    tests.filter((t) => t.controlId === controlId && t.cycle === cycle).length;
+
+  const toggleControl = (id: string) => {
+    setSelectedControlIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id],
+    );
+    if (error) setError('');
+  };
+
+  const handleReview = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (selectedControlIds.length === 0) {
+      setError('Select at least one control to create tests.');
+      return;
+    }
+    if (!Number.isFinite(sampleSize) || sampleSize < 1) {
+      setError('Sample size must be at least 1.');
+      return;
+    }
+    if (!Number.isFinite(testingRound) || testingRound < 1) {
+      setError('Round must be 1 or greater.');
+      return;
+    }
+    setError('');
+    setStep('confirm');
+  };
+
+  const handleConfirm = () => {
+    const created: ControlTestItem[] = selectedControls.map((ctl, idx) => ({
+      id: `TST-${nextSequenceNumber + idx}`,
+      controlId: ctl.id,
+      controlCode: ctl.code,
+      controlName: ctl.name,
+      projectIds: ctl.projectIds,
+      cycle,
+      testingRound: Math.round(testingRound),
+      tester: tester.trim() || currentActorName,
+      sampleSize: Math.round(sampleSize),
+      dueDate: dueDate || undefined,
+      result: 'Not Tested',
+      published: false,
+      evidenceIds: [],
+      samples: buildSampleRows(Math.round(sampleSize), ctl.code),
+    }));
+    onCreateBulk(created);
+    onClose();
+  };
+
+  const testerOptions = Array.from(
+    new Set([tester, currentActorName, ...effectiveOwners]),
+  ).filter(Boolean);
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="bulk-test-modal-title"
+    >
+      <button
+        type="button"
+        onClick={onClose}
+        aria-label="Close bulk test creation modal backdrop"
+        className="animate-backdrop-enter fixed inset-0 bg-[#141F1A]/35 backdrop-blur-[1px]"
+      />
+
+      <div className="animate-modal-enter relative z-10 flex max-h-[90dvh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-[#E5EAE7] bg-white shadow-xl">
+        <div className="flex shrink-0 items-start justify-between gap-4 border-b border-[#E5EAE7] px-5 py-4 sm:px-6">
+          <div>
+            <h2
+              id="bulk-test-modal-title"
+              className="text-[18px] font-semibold tracking-[-0.015em] text-[#141F1A]"
+            >
+              {step === 'select' ? 'Bulk Create Control Tests' : 'Confirm Bulk Test Creation'}
+            </h2>
+            <p className="mt-0.5 text-[12.5px] text-[#65756E]">
+              {step === 'select'
+                ? 'Select eligible controls in your scope to schedule draft tests together (demo state).'
+                : `Review ${selectedControls.length} control test${selectedControls.length === 1 ? '' : 's'} before creation.`}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close bulk create modal"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-[#52615A] hover:bg-[#F3F6F4] hover:text-[#141F1A]"
+          >
+            <X className="h-5 w-5" strokeWidth={1.85} />
+          </button>
+        </div>
+
+        {step === 'select' ? (
+          <form onSubmit={handleReview} noValidate className="flex min-h-0 flex-1 flex-col">
+            <div className="subtle-scroll flex-1 space-y-4 overflow-y-auto px-5 py-4 sm:px-6">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                <FormField id="bulk-cycle" label="Cycle">
+                  <select
+                    id="bulk-cycle"
+                    value={cycle}
+                    onChange={(e) => setCycle(e.target.value)}
+                    className={SELECT_CLASS}
+                  >
+                    {TEST_CYCLES.map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                  </select>
+                </FormField>
+                <FormField id="bulk-round" label="Round">
+                  <input
+                    id="bulk-round"
+                    type="number"
+                    min={1}
+                    max={12}
+                    value={testingRound}
+                    onChange={(e) => setTestingRound(Number(e.target.value))}
+                    className={`${INPUT_CLASS} font-mono tabular-nums`}
+                  />
+                </FormField>
+                <FormField id="bulk-sample-size" label="Sample size">
+                  <input
+                    id="bulk-sample-size"
+                    type="number"
+                    min={1}
+                    max={500}
+                    value={sampleSize}
+                    onChange={(e) => setSampleSize(Number(e.target.value))}
+                    className={`${INPUT_CLASS} font-mono tabular-nums`}
+                  />
+                </FormField>
+                <FormField id="bulk-due-date" label="Due date">
+                  <input
+                    id="bulk-due-date"
+                    type="date"
+                    value={dueDate}
+                    onChange={(e) => setDueDate(e.target.value)}
+                    className={`${INPUT_CLASS} font-mono`}
+                  />
+                </FormField>
+              </div>
+
+              <FormField id="bulk-tester" label="Assigned tester">
+                <select
+                  id="bulk-tester"
+                  value={tester}
+                  onChange={(e) => setTester(e.target.value)}
+                  className={SELECT_CLASS}
+                >
+                  {testerOptions.map((person) => (
+                    <option key={person} value={person}>
+                      {person}
+                    </option>
+                  ))}
+                </select>
+              </FormField>
+
+              <p className="rounded-xl border border-[#E5EAE7] bg-[#FAFBFB] px-3 py-2 text-[11.5px] leading-relaxed text-[#52615A]">
+                All scoped controls are selectable below (a dedicated <em>Key Control</em> flag
+                and frequency-to-sample-size default mapping are not yet defined in the approved
+                architecture documentation).
+              </p>
+
+              <fieldset>
+                <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                  <legend className="text-[13px] font-medium text-[#2A3831]">
+                    Select controls ({selectedControlIds.length} of {controls.length} selected)
+                  </legend>
+                  <div className="flex items-center gap-2 text-[12px]">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedControlIds(controls.map((c) => c.id));
+                        if (error) setError('');
+                      }}
+                      className="font-semibold text-[#118253] hover:text-[#0C6842]"
+                    >
+                      Select All
+                    </button>
+                    <span className="text-[#C5D0CA]" aria-hidden="true">·</span>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedControlIds([])}
+                      className="font-medium text-[#52615A] hover:text-[#141F1A]"
+                    >
+                      Clear
+                    </button>
+                  </div>
+                </div>
+
+                {controls.length === 0 ? (
+                  <p className="rounded-xl border border-dashed border-[#DCE3DF] bg-[#FAFBFB] px-3.5 py-4 text-center text-[12.5px] text-[#6C7B74]">
+                    No controls available in your current scope.
+                  </p>
+                ) : (
+                  <div className="divide-y divide-[#EEF2F0] rounded-xl border border-[#E5EAE7] bg-white">
+                    {controls.map((ctl) => {
+                      const checked = selectedControlIds.includes(ctl.id);
+                      const countInCycle = existingCountForControl(ctl.id);
+                      return (
+                        <label
+                          key={ctl.id}
+                          className={`flex cursor-pointer items-start justify-between gap-3 px-3.5 py-2.5 text-[12.5px] transition-colors ${
+                            checked ? 'bg-[#ECF7F1]/70' : 'hover:bg-[#F7FAF8]'
+                          }`}
+                        >
+                          <div className="flex min-w-0 items-start gap-2.5">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => toggleControl(ctl.id)}
+                              className="mt-0.5 h-4 w-4 shrink-0 accent-[#118253]"
+                            />
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="font-mono text-[11.5px] font-semibold text-[#118253]">
+                                  {ctl.code}
+                                </span>
+                                <span className="text-[11px] text-[#6C7B74]">
+                                  {ctl.projectIds.join(', ')}
+                                </span>
+                              </div>
+                              <p className="mt-0.5 font-medium text-[#141F1A]">
+                                {ctl.name}
+                              </p>
+                            </div>
+                          </div>
+                          <div className="flex shrink-0 flex-col items-end gap-1">
+                            <StatusBadge label={ctl.frequency} tone="info" />
+                            {countInCycle > 0 && (
+                              <span className="text-[10.5px] text-[#6C7B74] tabular-nums">
+                                {countInCycle} in {cycle}
+                              </span>
+                            )}
+                          </div>
+                        </label>
+                      );
+                    })}
+                  </div>
+                )}
+              </fieldset>
+
+              {error && (
+                <p role="alert" className="text-[12px] font-medium text-[#B42318]">
+                  {error}
+                </p>
+              )}
+            </div>
+
+            <div className="flex shrink-0 items-center justify-end gap-2 border-t border-[#E5EAE7] bg-[#FAFBFB] px-5 py-3.5 sm:px-6">
+              <button
+                type="button"
+                onClick={onClose}
+                className="rounded-xl px-4 py-2 text-[13px] font-medium text-[#52615A] hover:bg-[#EDF2EF] hover:text-[#141F1A]"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="rounded-xl bg-[#118253] px-4 py-2 text-[13px] font-semibold text-white hover:bg-[#0C6842]"
+              >
+                Review Selection ({selectedControlIds.length})
+              </button>
+            </div>
+          </form>
+        ) : (
+          <>
+            <div className="subtle-scroll flex-1 space-y-4 overflow-y-auto px-5 py-4 sm:px-6">
+              <dl className="grid grid-cols-2 gap-3 rounded-xl border border-[#ECEFED] bg-[#FAFBFB] p-3.5 text-[12.5px] sm:grid-cols-4">
+                <div>
+                  <dt className="text-[#6C7B74]">Cycle & Round</dt>
+                  <dd className="mt-0.5 font-semibold text-[#141F1A]">
+                    {cycle} · R{testingRound}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-[#6C7B74]">Sample Size</dt>
+                  <dd className="mt-0.5 font-mono font-semibold text-[#141F1A] tabular-nums">
+                    {sampleSize} each
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-[#6C7B74]">Due Date</dt>
+                  <dd className="mt-0.5 font-mono font-medium text-[#141F1A] tabular-nums">
+                    {dueDate ? formatShortDate(dueDate) : 'Not set'}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-[#6C7B74]">Tester</dt>
+                  <dd className="mt-0.5 font-medium text-[#141F1A]">{tester}</dd>
+                </div>
+              </dl>
+
+              <div className="space-y-2">
+                <h3 className="text-[12px] font-semibold uppercase tracking-[0.06em] text-[#52615A]">
+                  Selected Controls ({selectedControls.length})
+                </h3>
+                <ul className="divide-y divide-[#EEF2F0] rounded-xl border border-[#E5EAE7] bg-white">
+                  {selectedControls.map((ctl, idx) => (
+                    <li
+                      key={ctl.id}
+                      className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-[12.5px]"
+                    >
+                      <span className="min-w-0">
+                        <span className="font-mono font-semibold text-[#118253]">
+                          TST-{nextSequenceNumber + idx}
+                        </span>
+                        {' · '}
+                        <span className="font-mono font-medium text-[#37463F]">
+                          {ctl.code}
+                        </span>
+                        {' — '}
+                        <span className="text-[#141F1A]">{ctl.name}</span>
+                      </span>
+                      <StatusBadge label={ctl.frequency} tone="info" />
+                    </li>
+                  ))}
+                </ul>
+              </div>
+
+              <p className="text-[11.5px] text-[#65756E]">
+                Simulated frontend demo state only — new tests start as <strong>Not Tested</strong> (draft) with empty sample rows.
+              </p>
+            </div>
+
+            <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[#E5EAE7] bg-[#FAFBFB] px-5 py-3.5 sm:px-6">
+              <button
+                type="button"
+                onClick={() => setStep('select')}
+                className="rounded-xl px-4 py-2 text-[13px] font-medium text-[#52615A] hover:bg-[#EDF2EF] hover:text-[#141F1A]"
+              >
+                Back
+              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="rounded-xl px-3.5 py-2 text-[13px] font-medium text-[#52615A] hover:bg-[#EDF2EF] hover:text-[#141F1A]"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={handleConfirm}
+                  className="rounded-xl bg-[#118253] px-4 py-2 text-[13px] font-semibold text-white hover:bg-[#0C6842]"
+                >
+                  Confirm Create {selectedControls.length} Test{selectedControls.length === 1 ? '' : 's'}
+                </button>
+              </div>
+            </div>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export function ControlTestingView({
   tests,
   controls,
   projects,
   projectNameById,
   evidence,
+  historyEntries = [],
   allowedViewIds,
   scopeLabel,
   canCreateControlTests,
@@ -676,7 +1311,11 @@ export function ControlTestingView({
   isCreateModalOpen,
   onCloseCreateModal,
   onSaveTest,
+  onBulkCreateTests,
   onUpdateTestOutcome,
+  onUpdateTestSamples,
+  onSignOffTest,
+  onToggleReviewNoteStatus,
   onNavigate,
 }: ControlTestingViewProps) {
   const [query, setQuery] = useState('');
@@ -688,13 +1327,21 @@ export function ControlTestingView({
   const [pageSize, setPageSize] = useState<number>(5);
   const [currentPage, setCurrentPage] = useState<number>(1);
   const [selectedTestId, setSelectedTestId] = useState<string | null>(null);
+  const [detailTab, setDetailTab] = useState<RecordDetailTabId>('details');
   const [editingTest, setEditingTest] = useState<ControlTestItem | null>(null);
+  const [isBulkModalOpen, setIsBulkModalOpen] = useState(false);
 
   // Outcome update form inside details modal
   const [nextOutcome, setNextOutcome] = useState<ControlTestResult>('In Review');
   const [outcomeNotes, setOutcomeNotes] = useState('');
   const [outcomeException, setOutcomeException] = useState('');
+  const [outcomeEffWithExc, setOutcomeEffWithExc] = useState(false);
+  const [outcomeEffWithExcJustification, setOutcomeEffWithExcJustification] =
+    useState('');
   const [outcomeError, setOutcomeError] = useState('');
+
+  // Local editable draft for per-sample grid inside details modal
+  const [draftSamples, setDraftSamples] = useState<ControlTestSampleRow[]>([]);
 
   const detailCloseRef = useRef<HTMLButtonElement>(null);
   const detailOpenerRef = useRef<HTMLElement | null>(null);
@@ -703,6 +1350,18 @@ export function ControlTestingView({
     () => tests.find((t) => t.id === selectedTestId) ?? null,
     [tests, selectedTestId],
   );
+
+  const selectedTestHistory = useMemo(
+    () =>
+      selectedTest
+        ? getRecordHistory(historyEntries, 'control-test', selectedTest.id)
+        : [],
+    [historyEntries, selectedTest],
+  );
+
+  useEffect(() => {
+    setDetailTab('details');
+  }, [selectedTestId]);
 
   useEffect(() => {
     if (selectedTestId && !tests.some((t) => t.id === selectedTestId)) {
@@ -715,7 +1374,18 @@ export function ControlTestingView({
     setNextOutcome(selectedTest.result);
     setOutcomeNotes(selectedTest.notes ?? '');
     setOutcomeException(selectedTest.exceptionSummary ?? '');
+    setOutcomeEffWithExc(Boolean(selectedTest.effectiveWithExceptions));
+    setOutcomeEffWithExcJustification(
+      selectedTest.effectiveWithExceptionsJustification ?? '',
+    );
     setOutcomeError('');
+    setDraftSamples(
+      buildSampleRows(
+        selectedTest.sampleSize,
+        selectedTest.controlCode,
+        selectedTest.samples,
+      ),
+    );
     window.setTimeout(() => detailCloseRef.current?.focus(), 0);
   }, [selectedTest]);
 
@@ -964,11 +1634,27 @@ export function ControlTestingView({
       );
       return;
     }
+    if (
+      nextOutcome === 'Pass' &&
+      outcomeEffWithExc &&
+      outcomeEffWithExcJustification.trim().length < 8
+    ) {
+      setOutcomeError(
+        'Written justification is required (at least 8 characters) for Effective with Exceptions.',
+      );
+      return;
+    }
     const isCompleted = COMPLETED_TEST_RESULTS.has(nextOutcome);
     onUpdateTestOutcome(selectedTest.id, nextOutcome, {
       notes: outcomeNotes.trim() || undefined,
       exceptionSummary: outcomeException.trim() || undefined,
       reviewer: isCompleted ? currentActorName : selectedTest.reviewer,
+      effectiveWithExceptions:
+        nextOutcome === 'Pass' ? outcomeEffWithExc : false,
+      effectiveWithExceptionsJustification:
+        nextOutcome === 'Pass' && outcomeEffWithExc
+          ? outcomeEffWithExcJustification.trim()
+          : undefined,
     });
     setOutcomeError('');
   };
@@ -1105,7 +1791,7 @@ export function ControlTestingView({
         onResetAll={resetFilters}
       />
 
-      {/* Results Count & Scope Strip */}
+      {/* Results Count, Bulk Create Action & Scope Strip */}
       <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-[12.5px] text-[#5E6E66]">
         <div className="flex flex-wrap items-center gap-2">
           <span className="font-medium text-[#141F1A] tabular-nums">
@@ -1120,7 +1806,19 @@ export function ControlTestingView({
             </>
           )}
         </div>
-        {!canEditControlTests && <StatusBadge label="Read-only" tone="neutral" />}
+        <div className="flex items-center gap-2">
+          {canCreateControlTests && onBulkCreateTests && (
+            <button
+              type="button"
+              onClick={() => setIsBulkModalOpen(true)}
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#118253]/35 bg-[#ECF7F1] px-3 text-[12px] font-semibold text-[#0C6842] transition-colors hover:border-[#118253] hover:bg-[#DCF2E5] focus-visible:outline-2 focus-visible:outline-[#118253]"
+            >
+              <Layers className="h-3.5 w-3.5" strokeWidth={2.1} aria-hidden="true" />
+              Bulk Create Tests
+            </button>
+          )}
+          {!canEditControlTests && <StatusBadge label="Read-only" tone="neutral" />}
+        </div>
       </div>
 
       {/* Control Tests Table Card */}
@@ -1146,7 +1844,7 @@ export function ControlTestingView({
         ) : (
           <>
             {/* Tablet & Desktop Table — zero horizontal scroll */}
-            <div className="hidden md:block">
+            <div className="hidden overflow-x-auto subtle-scroll md:block">
               <table className="w-full table-fixed border-collapse text-left">
                 <thead>
                   <tr className="border-b border-[#ECEFED] bg-[#F7F9F8] text-[11.5px] font-semibold text-[#5C6B64]">
@@ -1454,9 +2152,9 @@ export function ControlTestingView({
               type="button"
               onClick={closeDetails}
               aria-label="Close test details backdrop"
-              className="fixed inset-0 bg-[#141F1A]/35 backdrop-blur-[1px]"
+              className="animate-backdrop-enter fixed inset-0 bg-[#141F1A]/35 backdrop-blur-[1px]"
             />
-            <div className="relative z-10 flex max-h-[90dvh] w-full max-w-[600px] flex-col overflow-hidden rounded-2xl border border-[#E5EAE7] bg-white shadow-xl">
+            <div className="animate-modal-enter relative z-10 flex max-h-[90dvh] w-full max-w-[760px] flex-col overflow-hidden rounded-2xl border border-[#E5EAE7] bg-white shadow-xl">
               <div className="flex shrink-0 items-start justify-between gap-4 border-b border-[#E5EAE7] px-5 py-4 sm:px-6">
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
@@ -1471,6 +2169,20 @@ export function ControlTestingView({
                       tone={RESULT_TONE[selectedTest.result]}
                       className="px-2 py-0 text-[11px] leading-[18px]"
                     />
+                    {selectedTest.effectiveWithExceptions && (
+                      <StatusBadge
+                        label="Effective w/ Exceptions"
+                        tone="warning"
+                        className="px-2 py-0 text-[11px] leading-[18px]"
+                      />
+                    )}
+                    {isTestPublished(selectedTest) && (
+                      <StatusBadge
+                        label="Published"
+                        tone="info"
+                        className="px-2 py-0 text-[11px] leading-[18px]"
+                      />
+                    )}
                   </div>
                   <h2
                     id="test-detail-title"
@@ -1490,8 +2202,38 @@ export function ControlTestingView({
                 </button>
               </div>
 
+              <RecordDetailTabs
+                activeTab={detailTab}
+                onTabChange={setDetailTab}
+                historyCount={selectedTestHistory.length}
+                idPrefix="test-detail"
+              />
+
               <div className="subtle-scroll flex-1 space-y-4 overflow-y-auto px-5 py-4 sm:px-6">
-                <dl className="grid grid-cols-2 gap-3.5 rounded-xl border border-[#ECEFED] bg-[#FAFBFB] p-3.5 text-[13px] sm:grid-cols-3">
+                {detailTab === 'history' ? (
+                  <div
+                    id="test-detail-panel-history"
+                    role="tabpanel"
+                    aria-labelledby="test-detail-tab-history"
+                    className="animate-content-enter"
+                  >
+                    <HistoryTimeline
+                      entries={selectedTestHistory}
+                      variant="compact"
+                      showCoverageNote
+                      coverageNoteText="Shows curated demo entries and the latest G-04 testing/sign-off metadata on this record (latest edit reason, preparer/reviewer sign-offs, and Effective with Exceptions justification). Intermediate historical edits are not persisted in this prototype."
+                      emptyTitle={`No demo history for ${selectedTest.id}`}
+                      emptyDescription="This control test has no recorded demo sample events or latest sign-off/edit metadata yet."
+                    />
+                  </div>
+                ) : (
+                <div
+                  id="test-detail-panel-details"
+                  role="tabpanel"
+                  aria-labelledby="test-detail-tab-details"
+                  className="animate-content-enter space-y-4"
+                >
+                <dl className="grid grid-cols-2 gap-3.5 rounded-xl border border-[#ECEFED] bg-[#FAFBFB] p-3.5 text-[13px] sm:grid-cols-4">
                   <div>
                     <dt className="text-[11.5px] text-[#6C7B74]">Cycle & Round</dt>
                     <dd className="mt-0.5 font-medium text-[#141F1A]">
@@ -1499,9 +2241,23 @@ export function ControlTestingView({
                     </dd>
                   </div>
                   <div>
+                    <dt className="text-[11.5px] text-[#6C7B74]">Frequency</dt>
+                    <dd className="mt-0.5 font-medium text-[#141F1A]">
+                      {liveControl?.frequency ?? '—'}
+                    </dd>
+                  </div>
+                  <div>
                     <dt className="text-[11.5px] text-[#6C7B74]">Sample Size</dt>
                     <dd className="mt-0.5 font-mono font-medium text-[#141F1A] tabular-nums">
                       {selectedTest.sampleSize} items
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-[11.5px] text-[#6C7B74]">Due Date</dt>
+                    <dd className="mt-0.5 font-mono text-[12.5px] font-medium text-[#141F1A] tabular-nums">
+                      {selectedTest.dueDate
+                        ? formatShortDate(selectedTest.dueDate)
+                        : '—'}
                     </dd>
                   </div>
                   <div>
@@ -1533,6 +2289,31 @@ export function ControlTestingView({
                     </dd>
                   </div>
                 </dl>
+
+                {selectedTest.lastEditReason && (
+                  <div className="rounded-xl border border-[#F2DCAB] bg-[#FFFBEB] px-3.5 py-2.5 text-[12px] leading-relaxed text-[#92400E]">
+                    <p className="font-semibold">
+                      Latest post-publish edit reason
+                      {selectedTest.lastEditBy ? ` (${selectedTest.lastEditBy}` : ''}
+                      {selectedTest.lastEditAt
+                        ? `${selectedTest.lastEditBy ? ', ' : ' ('}${formatShortDate(selectedTest.lastEditAt)})`
+                        : selectedTest.lastEditBy
+                          ? ')'
+                          : ''}
+                    </p>
+                    <p className="mt-0.5 text-[#37463F]">{selectedTest.lastEditReason}</p>
+                  </div>
+                )}
+
+                {selectedTest.effectiveWithExceptions &&
+                  selectedTest.effectiveWithExceptionsJustification && (
+                    <div className="rounded-xl border border-[#F2DCAB] bg-[#FFFBEB] px-3.5 py-2.5 text-[12.5px] leading-relaxed text-[#92400E]">
+                      <p className="font-semibold">Effective with Exceptions Justification</p>
+                      <p className="mt-0.5 text-[#37463F]">
+                        {selectedTest.effectiveWithExceptionsJustification}
+                      </p>
+                    </div>
+                  )}
 
                 {selectedTest.sampleDetails && (
                   <div>
@@ -1634,6 +2415,404 @@ export function ControlTestingView({
                   </div>
                 )}
 
+                {/* Per-Sample Testing Grid */}
+                {(() => {
+                  const counts = draftSamples.reduce(
+                    (acc, row) => {
+                      acc[row.status] += 1;
+                      return acc;
+                    },
+                    { Pending: 0, Pass: 0, Exception: 0, 'N/A': 0 },
+                  );
+                  const samplesChanged = !sampleRowsEqual(
+                    buildSampleRows(
+                      selectedTest.sampleSize,
+                      selectedTest.controlCode,
+                      selectedTest.samples,
+                    ),
+                    draftSamples,
+                  );
+
+                  const updateRow = (
+                    idx: number,
+                    patch: Partial<ControlTestSampleRow>,
+                  ) => {
+                    setDraftSamples((prev) =>
+                      prev.map((row, i) => (i === idx ? { ...row, ...patch } : row)),
+                    );
+                  };
+
+                  return (
+                    <section className="space-y-2.5 rounded-xl border border-[#DCE4DF] bg-[#FAFBFB] p-3.5 sm:p-4">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <h3 className="text-[12.5px] font-semibold text-[#141F1A]">
+                            Per-Sample Testing Grid ({draftSamples.length}
+                            {selectedTest.sampleSize > MAX_DEMO_SAMPLE_GRID_ROWS
+                              ? ` of ${selectedTest.sampleSize}`
+                              : ''})
+                          </h3>
+                          <p className="text-[11.5px] text-[#65756E]">
+                            Record sample-level outcomes (Pass / Exception / Pending / N/A).
+                          </p>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-medium tabular-nums">
+                          <span className="rounded-md bg-[#ECF7F1] px-2 py-0.5 text-[#0C6842]">
+                            Pass {counts.Pass}
+                          </span>
+                          <span className="rounded-md bg-[#FEF3F2] px-2 py-0.5 text-[#B42318]">
+                            Exc {counts.Exception}
+                          </span>
+                          <span className="rounded-md bg-[#F2F4F3] px-2 py-0.5 text-[#52615A]">
+                            Pending {counts.Pending}
+                          </span>
+                        </div>
+                      </div>
+
+                      {selectedTest.sampleSize > MAX_DEMO_SAMPLE_GRID_ROWS && (
+                        <p className="text-[11px] text-[#65756E]">
+                          Showing the first {MAX_DEMO_SAMPLE_GRID_ROWS} rows in the demo grid (total sample size: {selectedTest.sampleSize}).
+                        </p>
+                      )}
+
+                      {/* Desktop / Tablet Structured Sample Table */}
+                      <div className="hidden max-h-60 overflow-x-auto overflow-y-auto subtle-scroll rounded-lg border border-[#E5EAE7] bg-white sm:block">
+                        <table className="w-full table-fixed border-collapse text-left text-[12px]">
+                          <thead className="sticky top-0 z-10 border-b border-[#ECEFED] bg-[#F7F9F8] text-[11px] font-semibold text-[#5C6B64]">
+                            <tr>
+                              <th className="w-[14%] px-2.5 py-2">Sample</th>
+                              <th className="w-[22%] px-2 py-2">Reference</th>
+                              <th className="w-[21%] px-2 py-2">Result</th>
+                              <th className="w-[43%] px-2.5 py-2">Sample Note</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-[#EEF2F0]">
+                            {draftSamples.map((row, idx) => (
+                              <tr key={row.id}>
+                                <td className="px-2.5 py-1.5 font-mono text-[11px] font-semibold text-[#118253]">
+                                  {row.id}
+                                </td>
+                                <td className="px-2 py-1.5">
+                                  {canEditControlTests && onUpdateTestSamples ? (
+                                    <input
+                                      type="text"
+                                      aria-label={`Reference for ${row.id}`}
+                                      value={row.reference ?? ''}
+                                      onChange={(e) =>
+                                        updateRow(idx, { reference: e.target.value })
+                                      }
+                                      className="h-7 w-full rounded-md border border-[#DFE6E2] bg-white px-2 font-mono text-[11px] text-[#141F1A] focus:border-[#118253] focus:outline-none"
+                                    />
+                                  ) : (
+                                    <span className="font-mono text-[11px] text-[#37463F]">
+                                      {row.reference ?? '—'}
+                                    </span>
+                                  )}
+                                </td>
+                                <td className="px-2 py-1.5">
+                                  {canEditControlTests && onUpdateTestSamples ? (
+                                    <select
+                                      aria-label={`Status for ${row.id}`}
+                                      value={row.status}
+                                      onChange={(e) =>
+                                        updateRow(idx, {
+                                          status: e.target.value as ControlTestSampleStatus,
+                                        })
+                                      }
+                                      className="h-7 w-full rounded-md border border-[#DFE6E2] bg-white px-1.5 text-[11.5px] font-medium text-[#141F1A] focus:border-[#118253] focus:outline-none"
+                                    >
+                                      {SAMPLE_STATUS_OPTIONS.map((opt) => (
+                                        <option key={opt} value={opt}>
+                                          {opt}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  ) : (
+                                    <StatusBadge
+                                      label={row.status}
+                                      tone={SAMPLE_STATUS_TONE[row.status]}
+                                      className="px-2 py-0 text-[10.5px] leading-[16px]"
+                                    />
+                                  )}
+                                </td>
+                                <td className="px-2.5 py-1.5">
+                                  {canEditControlTests && onUpdateTestSamples ? (
+                                    <input
+                                      type="text"
+                                      aria-label={`Note for ${row.id}`}
+                                      value={row.note ?? ''}
+                                      onChange={(e) =>
+                                        updateRow(idx, { note: e.target.value })
+                                      }
+                                      placeholder="Optional attribute note..."
+                                      className="h-7 w-full rounded-md border border-[#DFE6E2] bg-white px-2 text-[11.5px] text-[#141F1A] placeholder-[#65756E] focus:border-[#118253] focus:outline-none"
+                                    />
+                                  ) : (
+                                    <span className="text-[11.5px] text-[#52615A]">
+                                      {row.note || '—'}
+                                    </span>
+                                  )}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+
+                      {/* Mobile Stacked Sample Cards */}
+                      <div className="max-h-60 space-y-2 overflow-y-auto sm:hidden">
+                        {draftSamples.map((row, idx) => (
+                          <div
+                            key={row.id}
+                            className="space-y-1.5 rounded-lg border border-[#E5EAE7] bg-white p-2.5 text-[12px]"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-mono text-[11.5px] font-semibold text-[#118253]">
+                                {row.id}
+                              </span>
+                              {canEditControlTests && onUpdateTestSamples ? (
+                                <select
+                                  aria-label={`Mobile status for ${row.id}`}
+                                  value={row.status}
+                                  onChange={(e) =>
+                                    updateRow(idx, {
+                                      status: e.target.value as ControlTestSampleStatus,
+                                    })
+                                  }
+                                  className="h-7 rounded-md border border-[#DFE6E2] bg-white px-2 text-[11.5px] font-medium text-[#141F1A]"
+                                >
+                                  {SAMPLE_STATUS_OPTIONS.map((opt) => (
+                                    <option key={opt} value={opt}>
+                                      {opt}
+                                    </option>
+                                  ))}
+                                </select>
+                              ) : (
+                                <StatusBadge
+                                  label={row.status}
+                                  tone={SAMPLE_STATUS_TONE[row.status]}
+                                />
+                              )}
+                            </div>
+                            {canEditControlTests && onUpdateTestSamples ? (
+                              <>
+                                <input
+                                  type="text"
+                                  aria-label={`Mobile reference for ${row.id}`}
+                                  value={row.reference ?? ''}
+                                  onChange={(e) =>
+                                    updateRow(idx, { reference: e.target.value })
+                                  }
+                                  placeholder="Reference ID"
+                                  className="h-7 w-full rounded-md border border-[#DFE6E2] bg-white px-2 font-mono text-[11px]"
+                                />
+                                <input
+                                  type="text"
+                                  aria-label={`Mobile note for ${row.id}`}
+                                  value={row.note ?? ''}
+                                  onChange={(e) =>
+                                    updateRow(idx, { note: e.target.value })
+                                  }
+                                  placeholder="Optional attribute note..."
+                                  className="h-7 w-full rounded-md border border-[#DFE6E2] bg-white px-2 text-[11.5px]"
+                                />
+                              </>
+                            ) : (
+                              <p className="text-[11.5px] text-[#52615A]">
+                                {row.reference ?? '—'} {row.note ? `· ${row.note}` : ''}
+                              </p>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+
+                      {canEditControlTests && onUpdateTestSamples && (
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-[11px] text-[#65756E]">
+                            {hasAnyTestSignOff(selectedTest)
+                              ? 'Saving sample changes will clear existing sign-offs.'
+                              : 'Updates sample outcomes in demo session state.'}
+                          </span>
+                          <button
+                            type="button"
+                            disabled={!samplesChanged}
+                            onClick={() =>
+                              onUpdateTestSamples(selectedTest.id, draftSamples)
+                            }
+                            className="rounded-lg border border-[#118253]/40 bg-white px-3 py-1.5 text-[12px] font-semibold text-[#118253] transition-colors hover:bg-[#ECF7F1] disabled:cursor-not-allowed disabled:opacity-45"
+                          >
+                            Save Sample Results
+                          </button>
+                        </div>
+                      )}
+                    </section>
+                  );
+                })()}
+
+                {/* Preparer & Reviewer Sign-off + Review Note Gating */}
+                {(() => {
+                  const openNotes = getOpenReviewNotes(selectedTest);
+                  const signOffGate = canReviewerSignOffTest(selectedTest);
+                  const allReviewNotes = selectedTest.reviewNotes ?? [];
+
+                  return (
+                    <section className="space-y-3 rounded-xl border border-[#DCE4DF] bg-white p-3.5 sm:p-4">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5">
+                          <ShieldCheck className="h-4 w-4 text-[#118253]" strokeWidth={2} aria-hidden="true" />
+                          <h3 className="text-[12.5px] font-semibold text-[#141F1A]">
+                            Preparer & Reviewer Sign-off
+                          </h3>
+                        </div>
+                        <span className="text-[11px] text-[#65756E]">
+                          Demo sign-off state
+                        </span>
+                      </div>
+
+                      {selectedTest.signOffClearedNotice && (
+                        <div
+                          role="alert"
+                          className="flex items-start gap-2 rounded-xl border border-[#F2DCAB] bg-[#FFFBEB] px-3 py-2 text-[12px] leading-relaxed text-[#92400E]"
+                        >
+                          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#B45309]" strokeWidth={2} aria-hidden="true" />
+                          <span>{selectedTest.signOffClearedNotice}</span>
+                        </div>
+                      )}
+
+                      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                        {/* Preparer Card */}
+                        <div className="flex flex-col justify-between gap-2 rounded-xl border border-[#E5EAE7] bg-[#FAFBFB] p-3">
+                          <div>
+                            <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-[#6C7B74]">
+                              Preparer Sign-off
+                            </p>
+                            {selectedTest.preparerSignOff ? (
+                              <div className="mt-1 flex items-center gap-1.5 text-[12.5px] font-semibold text-[#0C6842]">
+                                <CheckCircle2 className="h-4 w-4 shrink-0" strokeWidth={2} aria-hidden="true" />
+                                <span>{selectedTest.preparerSignOff.signedBy}</span>
+                              </div>
+                            ) : (
+                              <p className="mt-1 text-[12.5px] font-medium text-[#52615A]">
+                                Pending sign-off
+                              </p>
+                            )}
+                            {selectedTest.preparerSignOff && (
+                              <p className="mt-0.5 font-mono text-[11px] text-[#6C7B74]">
+                                {formatShortDate(selectedTest.preparerSignOff.signedAt)}
+                              </p>
+                            )}
+                          </div>
+                          {canEditControlTests && onSignOffTest && !selectedTest.preparerSignOff && (
+                            <button
+                              type="button"
+                              onClick={() => onSignOffTest(selectedTest.id, 'preparer')}
+                              className="w-full rounded-lg border border-[#118253]/40 bg-white px-3 py-1.5 text-[12px] font-semibold text-[#118253] hover:bg-[#ECF7F1]"
+                            >
+                              Sign Off as Preparer
+                            </button>
+                          )}
+                        </div>
+
+                        {/* Reviewer Card */}
+                        <div className="flex flex-col justify-between gap-2 rounded-xl border border-[#E5EAE7] bg-[#FAFBFB] p-3">
+                          <div>
+                            <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-[#6C7B74]">
+                              Reviewer Sign-off
+                            </p>
+                            {selectedTest.reviewerSignOff ? (
+                              <div className="mt-1 flex items-center gap-1.5 text-[12.5px] font-semibold text-[#0C6842]">
+                                <CheckCircle2 className="h-4 w-4 shrink-0" strokeWidth={2} aria-hidden="true" />
+                                <span>{selectedTest.reviewerSignOff.signedBy}</span>
+                              </div>
+                            ) : (
+                              <p className="mt-1 text-[12.5px] font-medium text-[#52615A]">
+                                Pending final sign-off
+                              </p>
+                            )}
+                            {selectedTest.reviewerSignOff && (
+                              <p className="mt-0.5 font-mono text-[11px] text-[#6C7B74]">
+                                {formatShortDate(selectedTest.reviewerSignOff.signedAt)}
+                              </p>
+                            )}
+                          </div>
+                          {canEditControlTests &&
+                            isReviewerRole &&
+                            onSignOffTest &&
+                            !selectedTest.reviewerSignOff && (
+                              <button
+                                type="button"
+                                disabled={!signOffGate.ok}
+                                onClick={() => onSignOffTest(selectedTest.id, 'reviewer')}
+                                className="w-full rounded-lg bg-[#118253] px-3 py-1.5 text-[12px] font-semibold text-white hover:bg-[#0C6842] disabled:cursor-not-allowed disabled:opacity-45"
+                              >
+                                Sign Off as Reviewer
+                              </button>
+                            )}
+                        </div>
+                      </div>
+
+                      {!signOffGate.ok && (
+                        <div
+                          role="alert"
+                          className="flex items-start gap-2 rounded-xl border border-[#F0C8C5] bg-[#FEF3F2] px-3 py-2 text-[12px] leading-relaxed text-[#7A271A]"
+                        >
+                          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#B42318]" strokeWidth={2} aria-hidden="true" />
+                          <span>
+                            Final reviewer sign-off is blocked while{' '}
+                            <strong className="font-semibold">{openNotes.length}</strong> open
+                            review note{openNotes.length === 1 ? '' : 's'} remain. Resolve all open
+                            review notes below before signing off.
+                          </span>
+                        </div>
+                      )}
+
+                      {allReviewNotes.length > 0 && (
+                        <div className="space-y-1.5 border-t border-[#EEF2F0] pt-2.5">
+                          <p className="text-[11.5px] font-semibold text-[#52615A]">
+                            Review Notes ({openNotes.length} open · {allReviewNotes.length} total)
+                          </p>
+                          <ul className="space-y-1.5">
+                            {allReviewNotes.map((note) => (
+                              <li
+                                key={note.id}
+                                className="flex flex-wrap items-start justify-between gap-2 rounded-lg border border-[#E5EAE7] bg-[#FAFBFB] px-3 py-2 text-[12px]"
+                              >
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <span className="font-mono text-[11px] font-semibold text-[#118253]">
+                                      {note.id}
+                                    </span>
+                                    <StatusBadge
+                                      label={note.status}
+                                      tone={note.status === 'Open' ? 'warning' : 'success'}
+                                      className="px-1.5 py-0 text-[10px] leading-[15px]"
+                                    />
+                                    <span className="text-[11px] text-[#6C7B74]">
+                                      {note.author} · {formatShortDate(note.date)}
+                                    </span>
+                                  </div>
+                                  <p className="mt-1 text-[#2A3831]">{note.body}</p>
+                                </div>
+                                {canEditControlTests && onToggleReviewNoteStatus && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      onToggleReviewNoteStatus(selectedTest.id, note.id)
+                                    }
+                                    className="shrink-0 rounded-lg border border-[#DCE4DF] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#37463F] hover:border-[#118253]/40 hover:bg-[#ECF7F1] hover:text-[#118253]"
+                                  >
+                                    {note.status === 'Open' ? 'Resolve Note' : 'Reopen'}
+                                  </button>
+                                )}
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+                    </section>
+                  );
+                })()}
+
                 {/* Controlled Outcome Update / Review Section */}
                 {canEditControlTests ? (
                   <div className="space-y-3 rounded-xl border border-[#DCE4DF] bg-[#F7FAF8] p-4">
@@ -1644,7 +2823,9 @@ export function ControlTestingView({
                           : 'Record Test Update'}
                       </h3>
                       <span className="text-[11px] text-[#5C6B64]">
-                        Syncs with Controls effectiveness
+                        {hasAnyTestSignOff(selectedTest)
+                          ? 'Substantive edits clear sign-offs'
+                          : 'Syncs with Controls effectiveness'}
                       </span>
                     </div>
 
@@ -1654,7 +2835,9 @@ export function ControlTestingView({
                           id="detail-outcome-select"
                           value={nextOutcome}
                           onChange={(e) => {
-                            setNextOutcome(e.target.value as ControlTestResult);
+                            const val = e.target.value as ControlTestResult;
+                            setNextOutcome(val);
+                            if (val !== 'Pass') setOutcomeEffWithExc(false);
                             if (outcomeError) setOutcomeError('');
                           }}
                           className={`${SELECT_CLASS} bg-white`}
@@ -1686,6 +2869,50 @@ export function ControlTestingView({
                       </div>
                     </div>
 
+                    {nextOutcome === 'Pass' && (
+                      <div className="space-y-2.5 rounded-xl border border-[#DCE4DF] bg-white p-3">
+                        <label className="flex cursor-pointer items-start gap-2 text-[12.5px] font-medium text-[#141F1A]">
+                          <input
+                            id="detail-eff-exc-toggle"
+                            type="checkbox"
+                            checked={outcomeEffWithExc}
+                            onChange={(e) => {
+                              setOutcomeEffWithExc(e.target.checked);
+                              if (!e.target.checked && outcomeError) {
+                                setOutcomeError('');
+                              }
+                            }}
+                            className="mt-0.5 h-4 w-4 shrink-0 accent-[#118253]"
+                          />
+                          <span>
+                            Effective with Exceptions
+                            <span className="block text-[11.5px] font-normal text-[#65756E]">
+                              Requires written justification explaining why control remains effective.
+                            </span>
+                          </span>
+                        </label>
+                        {outcomeEffWithExc && (
+                          <FormField
+                            id="detail-eff-exc-justification"
+                            label="Effective with Exceptions justification (required)"
+                          >
+                            <textarea
+                              id="detail-eff-exc-justification"
+                              rows={2}
+                              value={outcomeEffWithExcJustification}
+                              onChange={(e) => {
+                                setOutcomeEffWithExcJustification(e.target.value);
+                                if (outcomeError) setOutcomeError('');
+                              }}
+                              placeholder="Document compensating controls or why exceptions do not compromise effectiveness..."
+                              aria-required="true"
+                              className="w-full resize-none rounded-xl border border-[#DFE6E2] bg-[#FAFBFB] px-3 py-2 text-[13px] text-[#141F1A] placeholder-[#65756E] focus:border-[#118253] focus:bg-white focus:outline-none"
+                            />
+                          </FormField>
+                        )}
+                      </div>
+                    )}
+
                     <FormField id="detail-outcome-notes" label="Test notes">
                       <textarea
                         id="detail-outcome-notes"
@@ -1693,7 +2920,7 @@ export function ControlTestingView({
                         value={outcomeNotes}
                         onChange={(e) => setOutcomeNotes(e.target.value)}
                         placeholder="Add testing observations or verification details..."
-                        className="w-full resize-none rounded-xl border border-[#DFE6E2] bg-white px-3 py-2 text-[13px] text-[#141F1A] placeholder-[#8A9791] focus:border-[#118253] focus:outline-none"
+                        className="w-full resize-none rounded-xl border border-[#DFE6E2] bg-white px-3 py-2 text-[13px] text-[#141F1A] placeholder-[#65756E] focus:border-[#118253] focus:outline-none"
                       />
                     </FormField>
 
@@ -1715,7 +2942,7 @@ export function ControlTestingView({
                           if (outcomeError) setOutcomeError('');
                         }}
                         placeholder="Document exceptions or gaps identified during sampling..."
-                        className="w-full resize-none rounded-xl border border-[#DFE6E2] bg-white px-3 py-2 text-[13px] text-[#141F1A] placeholder-[#8A9791] focus:border-[#118253] focus:outline-none"
+                        className="w-full resize-none rounded-xl border border-[#DFE6E2] bg-white px-3 py-2 text-[13px] text-[#141F1A] placeholder-[#65756E] focus:border-[#118253] focus:outline-none"
                       />
                     </FormField>
 
@@ -1740,6 +2967,8 @@ export function ControlTestingView({
                       </p>
                     )}
                   </div>
+                )}
+                </div>
                 )}
               </div>
 
@@ -1809,6 +3038,20 @@ export function ControlTestingView({
         }}
         onSave={onSaveTest}
       />
+
+      {/* Bulk Create Control Tests Modal */}
+      {canCreateControlTests && onBulkCreateTests && (
+        <BulkCreateTestsModal
+          isOpen={isBulkModalOpen}
+          controls={controls}
+          tests={tests}
+          nextSequenceNumber={nextSequenceNumber}
+          currentActorName={currentActorName}
+          ownerOptions={ownerOptions}
+          onClose={() => setIsBulkModalOpen(false)}
+          onCreateBulk={onBulkCreateTests}
+        />
+      )}
     </div>
   );
 }

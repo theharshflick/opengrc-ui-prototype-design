@@ -7,8 +7,10 @@ import {
   ChevronRight,
   ClipboardCheck,
   FileCheck2,
+  FileSpreadsheet,
   FlaskConical,
   FolderKanban,
+  History,
   LayoutDashboard,
   LayoutGrid,
   ListChecks,
@@ -38,8 +40,10 @@ const NAV_ICON_MAP: Record<NavItemId, LucideIcon> = {
   rcm: LayoutGrid,
   'control-testing': FlaskConical,
   evidence: FileCheck2,
+  'data-checks': FileSpreadsheet,
   'issues-actions': AlertCircle,
   'reports-analytics': BarChart3,
+  history: History,
   'team-management': Users,
   'project-settings': Settings2,
   search: Search,
@@ -219,7 +223,7 @@ export function Sidebar({
         ) : (
           <label className="relative flex items-center">
             <Search
-              className="pointer-events-none absolute left-3 h-4 w-4 text-[#788780]"
+              className="pointer-events-none absolute left-3 h-4 w-4 text-[#5C6B64]"
               strokeWidth={1.9}
               aria-hidden="true"
             />
@@ -230,13 +234,13 @@ export function Sidebar({
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Filter menu"
               aria-label="Filter navigation menu"
-              className="h-10 w-full rounded-xl border border-[#E7ECE9] bg-[#F6F8F7] pl-9 pr-8 text-[13.5px] text-[#141F1A] placeholder-[#788780] transition-colors focus:border-[#118253]/45 focus:bg-white focus:outline-none"
+              className="h-10 w-full rounded-xl border border-[#E7ECE9] bg-[#F6F8F7] pl-9 pr-8 text-[13.5px] text-[#141F1A] placeholder-[#65756E] transition-colors focus:border-[#118253]/45 focus:bg-white focus:outline-none"
             />
             {searchQuery && (
               <button
                 type="button"
                 onClick={() => setSearchQuery('')}
-                className="absolute right-2.5 flex h-5 w-5 items-center justify-center rounded-md text-[#788780] hover:bg-[#E5EAE7] hover:text-[#141F1A]"
+                className="absolute right-2.5 flex h-5 w-5 items-center justify-center rounded-md text-[#5C6B64] hover:bg-[#E5EAE7] hover:text-[#141F1A]"
                 aria-label="Clear search"
               >
                 <X className="h-3.5 w-3.5" strokeWidth={2} />
@@ -299,7 +303,7 @@ export function Sidebar({
                           onBlur={() => setTooltip(null)}
                           aria-current={isActive ? 'page' : undefined}
                           aria-label={compact ? item.label : undefined}
-                          className={`group flex w-full items-center rounded-xl transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#118253] ${
+                          className={`group flex w-full items-center rounded-xl transition-all duration-150 active:scale-[0.985] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#118253] ${
                             compact
                               ? 'mx-auto h-10 w-10 justify-center'
                               : 'min-h-[40px] gap-3 px-3 py-2 text-left'
@@ -427,7 +431,7 @@ export function Sidebar({
     <>
       {/* Desktop persistent floating rounded sidebar */}
       <aside
-        className={`sticky top-4 hidden h-[calc(100dvh-2rem)] shrink-0 rounded-2xl border border-[#E5EAE7] bg-white shadow-[var(--shadow-panel)] transition-[width] duration-200 ease-out lg:flex lg:flex-col ${
+        className={`sticky top-4 hidden h-[min(calc(100dvh-2rem),780px)] shrink-0 rounded-2xl border border-[#E5EAE7] bg-white shadow-[var(--shadow-panel)] transition-[width] duration-200 ease-out lg:flex lg:flex-col xl:h-[calc(100dvh-2rem)] ${
           isCollapsed ? 'w-[76px]' : 'w-[264px]'
         }`}
       >
@@ -477,11 +481,11 @@ export function Sidebar({
         >
           <button
             type="button"
-            className="fixed inset-0 bg-[#141F1A]/30 backdrop-blur-[1px] transition-opacity"
+            className="animate-backdrop-enter fixed inset-0 bg-[#141F1A]/30 backdrop-blur-[1px]"
             onClick={onCloseMobile}
             aria-label="Close navigation menu backdrop"
           />
-          <aside className="relative z-10 flex h-full w-[280px] max-w-[85vw] flex-col rounded-2xl border border-[#E5EAE7] bg-white shadow-xl">
+          <aside className="animate-drawer-enter relative z-10 flex h-full w-[280px] max-w-[85vw] flex-col rounded-2xl border border-[#E5EAE7] bg-white shadow-xl">
             {renderSidebarContent(false, true)}
           </aside>
         </div>

@@ -37,14 +37,14 @@ export function CompactStatCard({
         {label}
       </p>
       <p
-        className={`mt-1 font-mono text-[21px] font-bold leading-tight tracking-tight tabular-nums sm:text-[23px] ${
+        className={`mt-1 break-words font-mono text-[19px] font-bold leading-tight tracking-tight tabular-nums sm:text-[23px] ${
           accent === 'green' ? 'text-[#118253]' : 'text-[#141F1A]'
         }`}
       >
         {value}
       </p>
       {sublabel && (
-        <p className="mt-0.5 line-clamp-2 text-[11px] leading-snug text-[#6C7B74]">
+        <p className="mt-0.5 line-clamp-2 text-[11px] leading-snug text-[#5C6B64]">
           {sublabel}
         </p>
       )}
@@ -191,11 +191,11 @@ export function CompactFilterToolbar({
 
   return (
     <div className="rounded-2xl border border-[#E5EAE7] bg-white px-2.5 py-2 shadow-[var(--shadow-panel)] sm:px-3">
-      <div className="flex items-center gap-2 md:flex-wrap lg:flex-nowrap">
+      <div className="flex items-center gap-2 md:flex-wrap xl:flex-nowrap">
         {/* Search Input (always visible across breakpoints) */}
-        <label className="relative flex min-w-0 flex-1 items-center lg:min-w-[200px]">
+        <label className="relative flex min-w-0 flex-1 items-center md:min-w-[180px] xl:min-w-[200px]">
           <Search
-            className="pointer-events-none absolute left-3 h-3.5 w-3.5 text-[#788780]"
+            className="pointer-events-none absolute left-3 h-3.5 w-3.5 text-[#5C6B64]"
             strokeWidth={2}
           />
           <input
@@ -204,14 +204,14 @@ export function CompactFilterToolbar({
             onChange={(e) => onSearchChange(e.target.value)}
             placeholder={searchPlaceholder}
             aria-label={searchAriaLabel}
-            className="h-9 w-full rounded-xl border border-[#DFE6E2] bg-[#FAFBFB] pl-8 pr-7 text-[13px] text-[#141F1A] placeholder-[#788780] transition-colors focus:border-[#118253] focus:bg-white focus:outline-none"
+            className="h-9 w-full rounded-xl border border-[#DFE6E2] bg-[#FAFBFB] pl-8 pr-7 text-[13px] text-[#141F1A] placeholder-[#65756E] transition-colors focus:border-[#118253] focus:bg-white focus:outline-none"
           />
           {searchValue && (
             <button
               type="button"
               onClick={() => onSearchChange('')}
               aria-label="Clear search"
-              className="absolute right-2 flex h-5 w-5 items-center justify-center rounded-md text-[#788780] hover:bg-[#E5EAE7] hover:text-[#141F1A]"
+              className="absolute right-2 flex h-5 w-5 items-center justify-center rounded-md text-[#5C6B64] hover:bg-[#E5EAE7] hover:text-[#141F1A]"
             >
               <X className="h-3.5 w-3.5" strokeWidth={2} />
             </button>
@@ -220,7 +220,7 @@ export function CompactFilterToolbar({
 
         {/* Primary Inline Filters (Desktop/Tablet) */}
         {primaryFilters && (
-          <div className="hidden shrink-0 items-center gap-2 md:flex">
+          <div className="hidden min-w-0 flex-wrap items-center gap-2 md:flex xl:shrink-0 xl:flex-nowrap">
             {primaryFilters}
           </div>
         )}
@@ -252,7 +252,7 @@ export function CompactFilterToolbar({
             <div
               role="dialog"
               aria-label={moreFiltersTitle}
-              className="absolute right-0 z-30 mt-2 w-[340px] max-w-[calc(100vw-2rem)] rounded-2xl border border-[#DFE6E2] bg-white p-4 shadow-[0_12px_32px_rgba(20,31,26,0.12)] sm:w-[400px]"
+              className="animate-dropdown-enter absolute right-0 z-30 mt-2 w-[340px] max-w-[calc(100vw-2rem)] rounded-2xl border border-[#DFE6E2] bg-white p-4 shadow-[0_12px_32px_rgba(20,31,26,0.12)] sm:w-[400px]"
             >
               <div className="flex items-center justify-between gap-2 border-b border-[#EEF2F0] pb-2.5">
                 <div className="flex items-center gap-2">
@@ -366,7 +366,7 @@ export function CompactFilterToolbar({
       {/* Active Secondary Filter Strip (Desktop/Tablet — shown only when active) */}
       {activeSecondaryChips.length > 0 && (
         <div className="mt-2 hidden flex-wrap items-center gap-1.5 border-t border-[#EEF2F0] pt-2 md:flex">
-          <span className="text-[11px] font-medium text-[#6C7B74]">
+          <span className="text-[11px] font-medium text-[#5C6B64]">
             Active:
           </span>
           {activeSecondaryChips.map((chip) => (
@@ -390,7 +390,7 @@ export function CompactFilterToolbar({
 
       {/* Mobile Expandable Panel */}
       {isMobileOpen && (
-        <div className="mt-2.5 space-y-2.5 border-t border-[#EEF2F0] pt-2.5 md:hidden">
+        <div className="animate-section-expand mt-2.5 space-y-2.5 border-t border-[#EEF2F0] pt-2.5 md:hidden">
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
             {mobilePrimaryFilters}
             {secondaryFilters}

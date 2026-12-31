@@ -17,6 +17,10 @@ import {
   resolveRiskScaleForProject,
 } from '../utils/risk';
 import {
+  getProjectStatusLabel,
+  getProjectStatusTone,
+} from '../utils/projectLifecycle';
+import {
   EmptyState,
   FilterSearchInput,
   StatusBadge,
@@ -83,9 +87,7 @@ const CATEGORY_TONE: Record<Exclude<SearchCategory, 'All'>, BadgeTone> = {
 };
 
 function projectStatusTone(status: ProjectItem['status']): BadgeTone {
-  if (status === 'Active') return 'success';
-  if (status === 'In Review') return 'warning';
-  return 'info';
+  return getProjectStatusTone(status);
 }
 
 function riskStatusTone(severity: RiskItem['severity']): BadgeTone {
@@ -184,6 +186,7 @@ export function GlobalSearchView({
             project.type,
             project.owner,
             project.status,
+            getProjectStatusLabel(project.status),
           ])
         ) {
           items.push({
@@ -192,7 +195,7 @@ export function GlobalSearchView({
             code: project.id,
             title: project.name,
             project: project.framework,
-            status: project.status,
+            status: getProjectStatusLabel(project.status),
             statusTone: projectStatusTone(project.status),
             targetView: 'projects',
           });
@@ -391,7 +394,7 @@ export function GlobalSearchView({
             placeholder="Search records..."
             ariaLabel="Search accessible workspace records"
             className="relative flex min-w-0 flex-1 items-center rounded-xl border border-[#DFE6E2] bg-[#F6F8F7] transition-colors focus-within:border-[#118253] focus-within:bg-white"
-            inputClassName="h-10 w-full rounded-xl bg-transparent pl-9 pr-8 text-[13.5px] text-[#141F1A] placeholder-[#788780] focus:outline-none"
+            inputClassName="h-10 w-full rounded-xl bg-transparent pl-9 pr-8 text-[13.5px] text-[#141F1A] placeholder-[#65756E] focus:outline-none"
           />
           <button
             type="submit"
@@ -489,9 +492,9 @@ export function GlobalSearchView({
             }}
           />
         ) : (
-          <>
+          <div key={selectedCategory} className="animate-tab-enter">
             {/* Desktop & Tablet Table — zero horizontal scroll */}
-            <div className="hidden md:block">
+            <div className="hidden overflow-x-auto subtle-scroll md:block">
               <table className="w-full table-fixed border-collapse text-left">
                 <thead>
                   <tr className="border-b border-[#ECEFED] bg-[#F7F9F8] text-[11px] font-semibold text-[#5C6B64]">
@@ -613,7 +616,7 @@ export function GlobalSearchView({
                 </article>
               ))}
             </div>
-          </>
+          </div>
         )}
       </section>
     </div>

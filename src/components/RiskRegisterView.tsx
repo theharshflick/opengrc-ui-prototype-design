@@ -7,6 +7,7 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  HistoryEntry,
   ProjectItem,
   ProjectTypeConfig,
   RiskItem,
@@ -14,6 +15,9 @@ import type {
   RiskSeverity,
   TreatmentStatus,
 } from '../types/grc';
+import { getRecordHistory } from '../data/historyData';
+import { HistoryTimeline, RecordDetailTabs } from './HistoryTimeline';
+import type { RecordDetailTabId } from './HistoryTimeline';
 import {
   DEFAULT_RISK_SCALE_CONFIG,
   IMPACT_LABELS,
@@ -46,6 +50,7 @@ interface RiskRegisterViewProps {
   canEditRiskTreatment: boolean;
   ownerOptions?: string[];
   riskScaleConfig?: RiskScaleConfig;
+  historyEntries?: HistoryEntry[];
   onUpdateTreatment: (id: string, treatment: TreatmentStatus) => void;
 }
 
@@ -83,6 +88,7 @@ export function RiskRegisterView({
   canEditRiskTreatment,
   ownerOptions: ownerOptionsProp,
   riskScaleConfig = DEFAULT_RISK_SCALE_CONFIG,
+  historyEntries = [],
   onUpdateTreatment,
 }: RiskRegisterViewProps) {
   const scaleByProjectId = useMemo(() => {
@@ -105,11 +111,24 @@ export function RiskRegisterView({
   const [pageSize, setPageSize] = useState<number>(5);
   const [currentPage, setCurrentPage] = useState<number>(1);
   const [selectedRiskId, setSelectedRiskId] = useState<string | null>(null);
+  const [detailTab, setDetailTab] = useState<RecordDetailTabId>('details');
 
   const selectedRisk = useMemo(
     () => risks.find((r) => r.id === selectedRiskId) ?? null,
     [risks, selectedRiskId],
   );
+
+  const selectedRiskHistory = useMemo(
+    () =>
+      selectedRisk
+        ? getRecordHistory(historyEntries, 'risk', selectedRisk.id)
+        : [],
+    [historyEntries, selectedRisk],
+  );
+
+  useEffect(() => {
+    setDetailTab('details');
+  }, [selectedRiskId]);
 
   // Close Risk Detail modal cleanly on Escape
   useEffect(() => {
@@ -480,20 +499,20 @@ export function RiskRegisterView({
         ) : (
           <>
             {/* Tablet & Desktop Table — fixed layout fitting cleanly with zero horizontal scroll */}
-            <div className="hidden md:block">
+            <div className="hidden overflow-x-auto subtle-scroll md:block">
               <table className="w-full table-fixed border-collapse text-left">
                 <thead>
                   <tr className="border-b border-[#ECEFED] bg-[#F7F9F8] text-[11.5px] font-semibold text-[#5C6B64]">
                     <th className="w-[14%] py-2.5 pl-3.5 pr-2 lg:w-[12%] lg:pl-5">
                       Risk / Project
                     </th>
-                    <th className="w-[38%] px-2.5 py-2.5 lg:w-[30%]">
+                    <th className="w-[38%] px-2.5 py-2.5 lg:w-[28%]">
                       Description
                     </th>
-                    <th className="hidden px-2.5 py-2.5 lg:table-cell lg:w-[14%]">
+                    <th className="hidden px-2.5 py-2.5 lg:table-cell lg:w-[13%]">
                       Owner
                     </th>
-                    <th className="w-[18%] px-2 py-2.5 lg:w-[13%]">
+                    <th className="w-[18%] px-2 py-2.5 lg:w-[16%]">
                       Inherent
                     </th>
                     <th className="w-[15%] px-2 py-2.5 lg:w-[15%]">
@@ -800,11 +819,11 @@ export function RiskRegisterView({
           >
             <button
               type="button"
-              className="fixed inset-0 bg-[#141F1A]/35 backdrop-blur-[1px]"
+              className="animate-backdrop-enter fixed inset-0 bg-[#141F1A]/35 backdrop-blur-[1px]"
               onClick={() => setSelectedRiskId(null)}
               aria-label="Close risk details backdrop"
             />
-            <div className="relative z-10 flex max-h-[90dvh] w-full max-w-[560px] flex-col overflow-hidden rounded-2xl border border-[#E5EAE7] bg-white shadow-xl">
+            <div className="animate-modal-enter relative z-10 flex max-h-[90dvh] w-full max-w-[560px] flex-col overflow-hidden rounded-2xl border border-[#E5EAE7] bg-white shadow-xl">
               <div className="flex shrink-0 items-start justify-between gap-4 border-b border-[#E5EAE7] px-5 py-4 sm:px-6">
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
@@ -833,7 +852,36 @@ export function RiskRegisterView({
                 </button>
               </div>
 
+              <RecordDetailTabs
+                activeTab={detailTab}
+                onTabChange={setDetailTab}
+                historyCount={selectedRiskHistory.length}
+                idPrefix="risk-detail"
+              />
+
               <div className="subtle-scroll flex-1 space-y-4 overflow-y-auto px-5 py-4 sm:px-6">
+                {detailTab === 'history' ? (
+                  <div
+                    id="risk-detail-panel-history"
+                    role="tabpanel"
+                    aria-labelledby="risk-detail-tab-history"
+                    className="animate-content-enter"
+                  >
+                    <HistoryTimeline
+                      entries={selectedRiskHistory}
+                      variant="compact"
+                      showCoverageNote
+                      emptyTitle={`No demo history for ${selectedRisk.id}`}
+                      emptyDescription="No demo sample events have been seeded for this risk record yet. Real risk-scoring audit history is not stored in this static prototype."
+                    />
+                  </div>
+                ) : (
+                <div
+                  id="risk-detail-panel-details"
+                  role="tabpanel"
+                  aria-labelledby="risk-detail-tab-details"
+                  className="animate-content-enter space-y-4"
+                >
                 {/* Inherent Risk Rating */}
                 <section className="rounded-xl border border-[#ECEFED] bg-[#FAFBFB] p-3.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -993,6 +1041,8 @@ export function RiskRegisterView({
                     </>
                   )}
                 </div>
+                </div>
+                )}
               </div>
 
               <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-t border-[#E5EAE7] bg-[#FAFBFB] px-5 py-3.5 sm:px-6">

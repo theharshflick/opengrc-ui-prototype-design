@@ -1,12 +1,15 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowLeft,
   ArrowRight,
+  CheckCircle2,
   ChevronRight,
   FolderSearch,
   Lock,
   Pencil,
   Plus,
+  RotateCcw,
   Target,
   Trash2,
   X,
@@ -15,6 +18,7 @@ import type {
   ControlItem,
   ControlTestItem,
   EvidenceItem,
+  HistoryEntry,
   IssueActionItem,
   NavItemId,
   ObjectiveStatus,
@@ -22,6 +26,25 @@ import type {
   ProjectObjectiveItem,
   RiskItem,
 } from '../types/grc';
+import { getRecordHistory } from '../data/historyData';
+import { HistoryTimeline, RecordDetailTabs } from './HistoryTimeline';
+import type { RecordDetailTabId } from './HistoryTimeline';
+import {
+  PROJECT_STATUS_LABELS,
+  PROJECT_STATUS_LONG_LABELS,
+  PROJECT_STATUS_ORDER,
+  PROJECT_STATUS_TONE,
+  PROJECT_TRANSITION_ACTION_LABELS,
+  getAvailableProjectTransitions,
+  getProjectClosureBlockers,
+  getProjectStatusLabel,
+  getProjectStatusTone,
+  isProjectClosed,
+} from '../utils/projectLifecycle';
+import type {
+  ProjectClosureBlockers,
+  ProjectTransitionOption,
+} from '../utils/projectLifecycle';
 import {
   ConfirmDialog,
   EmptyState,
@@ -46,6 +69,7 @@ interface ProjectsViewProps {
   controlTests?: ControlTestItem[];
   evidence?: EvidenceItem[];
   issues?: IssueActionItem[];
+  historyEntries?: HistoryEntry[];
   visibleProjectIds: 'all' | string[];
   scopeLabel?: string;
   readOnly?: boolean;
@@ -55,6 +79,11 @@ interface ProjectsViewProps {
   ownerOptions?: string[];
   onNavigate: (view: NavItemId) => void;
   onEditProject: (project: ProjectItem) => void;
+  onTransitionProject?: (
+    projectId: string,
+    nextStatus: ProjectItem['status'],
+    options?: { reason?: string },
+  ) => { ok: boolean; reason?: string } | void;
   onSaveObjective?: (
     objective: ProjectObjectiveItem,
     mode: 'create' | 'edit',
@@ -100,11 +129,7 @@ export function getObjectiveDependencies(
 
 type SortOption = 'date-asc' | 'date-desc' | 'name-asc' | 'progress-desc' | 'progress-asc';
 
-const STATUS_TONE: Record<ProjectItem['status'], BadgeTone> = {
-  Active: 'success',
-  'In Review': 'warning',
-  Completed: 'info',
-};
+const STATUS_TONE: Record<ProjectItem['status'], BadgeTone> = PROJECT_STATUS_TONE;
 
 const WORKFLOW_STEPS: {
   id: string;
@@ -269,12 +294,12 @@ function ObjectiveFormModal({
         type="button"
         onClick={onClose}
         aria-label="Close objective modal backdrop"
-        className="fixed inset-0 bg-[#141F1A]/40 backdrop-blur-[1px]"
+        className="animate-backdrop-enter fixed inset-0 bg-[#141F1A]/40 backdrop-blur-[1px]"
       />
       <form
         noValidate
         onSubmit={handleSubmit}
-        className="relative z-10 flex max-h-[90dvh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-[#E5EAE7] bg-white shadow-xl"
+        className="animate-modal-enter relative z-10 flex max-h-[90dvh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-[#E5EAE7] bg-white shadow-xl"
       >
         <div className="flex shrink-0 items-start justify-between gap-3 border-b border-[#E5EAE7] px-5 py-4 sm:px-6">
           <div>
@@ -320,7 +345,7 @@ function ObjectiveFormModal({
               value={description}
               onChange={(e) => setDescription(e.target.value)}
               placeholder="Outline target outcome or verification criteria..."
-              className="w-full rounded-xl border border-[#DFE6E2] bg-[#FAFBFB] px-3.5 py-2 text-[13px] text-[#141F1A] placeholder-[#8A9791] focus:border-[#118253] focus:bg-white focus:outline-none"
+              className="w-full rounded-xl border border-[#DFE6E2] bg-[#FAFBFB] px-3.5 py-2 text-[13px] text-[#141F1A] placeholder-[#65756E] focus:border-[#118253] focus:bg-white focus:outline-none"
             />
           </FormField>
 
@@ -422,6 +447,371 @@ function ObjectiveFormModal({
   );
 }
 
+interface ProjectTransitionModalProps {
+  project: ProjectItem;
+  transition: ProjectTransitionOption;
+  closureBlockers: ProjectClosureBlockers | null;
+  canOpenControlTesting: boolean;
+  onCancel: () => void;
+  onOpenControlTesting: () => void;
+  onConfirm: (reason?: string) => { ok: boolean; reason?: string } | void;
+}
+
+function ProjectTransitionModal({
+  project,
+  transition,
+  closureBlockers,
+  canOpenControlTesting,
+  onCancel,
+  onOpenControlTesting,
+  onConfirm,
+}: ProjectTransitionModalProps) {
+  const [reason, setReason] = useState('');
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    setReason('');
+    setError('');
+  }, [project.id, transition.kind, transition.targetStatus]);
+
+  useEffect(() => {
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        onCancel();
+      }
+    };
+    window.addEventListener('keydown', handleEsc);
+    return () => window.removeEventListener('keydown', handleEsc);
+  }, [onCancel]);
+
+  const isClose = transition.kind === 'close';
+  const isBlockedClose = isClose && Boolean(closureBlockers && !closureBlockers.canClose);
+  const isBackward = transition.kind === 'backward';
+  const isReopen = transition.kind === 'reopen';
+
+  const modalTitle = isClose
+    ? 'Close Project'
+    : isReopen
+      ? 'Reopen Closed Project'
+      : isBackward
+        ? 'Move Project Back'
+        : 'Advance Project Status';
+
+  const confirmLabel = isClose
+    ? 'Confirm Close Project'
+    : isReopen
+      ? 'Confirm Reopen'
+      : isBackward
+        ? 'Confirm Backward Move'
+        : 'Confirm Move to In Review';
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isBlockedClose) return;
+
+    const trimmed = reason.trim();
+    if (transition.requiresReason && trimmed.length < 5) {
+      setError('A written reason is required (at least 5 characters).');
+      return;
+    }
+
+    const result = onConfirm(trimmed || undefined);
+    if (result && !result.ok) {
+      setError(result.reason ?? 'Unable to apply this lifecycle transition.');
+      return;
+    }
+    onCancel();
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-[70] flex items-center justify-center p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="project-transition-title"
+    >
+      <button
+        type="button"
+        onClick={onCancel}
+        aria-label="Close lifecycle transition modal backdrop"
+        className="animate-backdrop-enter fixed inset-0 bg-[#141F1A]/45 backdrop-blur-[1px]"
+      />
+
+      <form
+        noValidate
+        onSubmit={handleSubmit}
+        className="animate-modal-enter relative z-10 flex max-h-[90dvh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-[#E5EAE7] bg-white shadow-xl"
+      >
+        {/* Header */}
+        <div className="flex shrink-0 items-start justify-between gap-3 border-b border-[#E5EAE7] px-5 py-4 sm:px-6">
+          <div className="min-w-0">
+            <h2
+              id="project-transition-title"
+              className="text-[17px] font-bold tracking-[-0.015em] text-[#141F1A]"
+            >
+              {modalTitle}
+            </h2>
+            <p className="mt-0.5 text-[12px] text-[#65756E]">
+              <span className="font-mono font-semibold text-[#118253]">{project.id}</span>
+              {' · '}
+              <span className="font-medium text-[#37463F]">{project.name}</span>
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onCancel}
+            aria-label="Close lifecycle transition modal"
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[#52615A] hover:bg-[#F3F6F4] hover:text-[#141F1A]"
+          >
+            <X className="h-4 w-4" strokeWidth={2} />
+          </button>
+        </div>
+
+        {/* Body */}
+        <div className="subtle-scroll flex-1 space-y-4 overflow-y-auto px-5 py-4 sm:px-6">
+          {/* Status transition preview */}
+          <div className="flex flex-wrap items-center gap-2 rounded-xl border border-[#E5EAE7] bg-[#FAFBFB] px-3.5 py-2.5 text-[12.5px]">
+            <span className="text-[#65756E]">Status change:</span>
+            <StatusBadge
+              label={getProjectStatusLabel(project.status)}
+              tone={getProjectStatusTone(project.status)}
+            />
+            <ArrowRight className="h-3.5 w-3.5 shrink-0 text-[#8A9791]" strokeWidth={2} aria-hidden="true" />
+            <StatusBadge
+              label={getProjectStatusLabel(transition.targetStatus)}
+              tone={getProjectStatusTone(transition.targetStatus)}
+            />
+          </div>
+
+          <p className="text-[13px] leading-relaxed text-[#37463F]">
+            {transition.description}
+          </p>
+
+          {/* Closure Blocker Checks */}
+          {isClose && closureBlockers && (
+            <div className="space-y-3">
+              {isBlockedClose ? (
+                <div
+                  role="alert"
+                  className="rounded-xl border border-[#F0C8C5] bg-[#FEF3F2] p-3.5 text-[12.5px] leading-relaxed text-[#7A271A]"
+                >
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle
+                      className="mt-0.5 h-4 w-4 shrink-0 text-[#B42318]"
+                      strokeWidth={2}
+                      aria-hidden="true"
+                    />
+                    <div className="min-w-0 flex-1 space-y-2">
+                      <p className="font-semibold text-[#911C13]">
+                        Project closure blocked
+                      </p>
+                      <p>
+                        Complete all mandatory closure checks before closing this project.
+                        Simulated closure is disabled until every blocker below is resolved.
+                      </p>
+
+                      {closureBlockers.unreviewedTests.length > 0 && (
+                        <div className="space-y-1.5">
+                          <p className="text-[12px] font-semibold text-[#911C13]">
+                            Unreviewed Control Tests ({closureBlockers.unreviewedTests.length}):
+                          </p>
+                          <ul className="space-y-1.5">
+                            {closureBlockers.unreviewedTests.map((tst) => (
+                              <li
+                                key={tst.id}
+                                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#F2D3D0] bg-white px-2.5 py-1.5 text-[12px] text-[#37463F]"
+                              >
+                                <span className="min-w-0">
+                                  <span className="font-mono font-semibold text-[#911C13]">
+                                    {tst.id}
+                                  </span>
+                                  {' · '}
+                                  <span className="font-mono">{tst.controlCode}</span>
+                                  {' · '}
+                                  <span className="text-[#52615A]">{tst.cycle}</span>
+                                </span>
+                                <StatusBadge
+                                  label={
+                                    tst.result === 'In Review' || tst.result === 'Not Tested'
+                                      ? tst.result
+                                      : 'Awaiting Review'
+                                  }
+                                  tone="warning"
+                                />
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+
+                      {closureBlockers.draftIssues.length > 0 && (
+                        <div className="space-y-1.5">
+                          <p className="text-[12px] font-semibold text-[#911C13]">
+                            Draft Issues ({closureBlockers.draftIssues.length}):
+                          </p>
+                          <ul className="space-y-1.5">
+                            {closureBlockers.draftIssues.map((iss) => (
+                              <li
+                                key={iss.id}
+                                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#F2D3D0] bg-white px-2.5 py-1.5 text-[12px] text-[#37463F]"
+                              >
+                                <span>
+                                  <span className="font-mono font-semibold text-[#911C13]">
+                                    {iss.id}
+                                  </span>
+                                  {' · '}
+                                  {iss.title}
+                                </span>
+                                <StatusBadge label="Draft" tone="neutral" />
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+
+                      {canOpenControlTesting && closureBlockers.unreviewedTests.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={onOpenControlTesting}
+                          className="mt-1 inline-flex items-center gap-1 rounded-lg border border-[#F0C8C5] bg-white px-2.5 py-1 text-[11.5px] font-semibold text-[#911C13] transition-colors hover:bg-[#FEE4E2]"
+                        >
+                          Open Control Testing
+                          <ArrowRight className="h-3 w-3" strokeWidth={2.2} aria-hidden="true" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div
+                  role="status"
+                  className="rounded-xl border border-[#CBE3D5] bg-[#ECF7F1] p-3.5 text-[12.5px] leading-relaxed text-[#0C6842]"
+                >
+                  <div className="flex items-start gap-2">
+                    <CheckCircle2
+                      className="mt-0.5 h-4 w-4 shrink-0 text-[#118253]"
+                      strokeWidth={2}
+                      aria-hidden="true"
+                    />
+                    <div className="space-y-1">
+                      <p className="font-semibold">All closure checks satisfied</p>
+                      <ul className="list-disc space-y-0.5 pl-4 text-[12px]">
+                        <li>0 unreviewed control tests remain for this project.</li>
+                        <li>0 draft issues remain for this project.</li>
+                      </ul>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              <p className="rounded-xl border border-[#E5EAE7] bg-[#FAFBFB] px-3 py-2 text-[11.5px] leading-relaxed text-[#52615A]">
+                <strong className="font-semibold text-[#37463F]">Draft issues check note:</strong>{' '}
+                The Issue Draft/Publish workflow is scheduled separately (G-12). Currently{' '}
+                <strong className="font-semibold tabular-nums">
+                  {closureBlockers.openPublishedIssuesCount}
+                </strong>{' '}
+                published open/overdue issue
+                {closureBlockers.openPublishedIssuesCount === 1 ? '' : 's'} exist
+                {closureBlockers.openPublishedIssuesCount === 1 ? 's' : ''} for reference and
+                do not block closure.
+              </p>
+            </div>
+          )}
+
+          {/* Backward warning */}
+          {isBackward && (
+            <div className="flex items-start gap-2 rounded-xl border border-[#F2DCAB] bg-[#FFFBEB] px-3.5 py-2.5 text-[12px] leading-relaxed text-[#92400E]">
+              <AlertTriangle
+                className="mt-0.5 h-4 w-4 shrink-0 text-[#B45309]"
+                strokeWidth={2}
+                aria-hidden="true"
+              />
+              <span>
+                Moving a project backward in its lifecycle requires a written audit reason
+                explaining why additional active work is needed.
+              </span>
+            </div>
+          )}
+
+          {/* Reopen info */}
+          {isReopen && (
+            <div className="flex items-start gap-2 rounded-xl border border-[#CBE3D5] bg-[#ECF7F1] px-3.5 py-2.5 text-[12px] leading-relaxed text-[#0C6842]">
+              <RotateCcw
+                className="mt-0.5 h-4 w-4 shrink-0 text-[#118253]"
+                strokeWidth={2}
+                aria-hidden="true"
+              />
+              <span>
+                Reopening unlocks <strong>{project.name}</strong> from its read-only Closed
+                state, clears its closed date, and returns it to <strong>In Review</strong>.
+              </span>
+            </div>
+          )}
+
+          {/* Mandatory written reason for backward and reopen transitions */}
+          {transition.requiresReason && (
+            <FormField
+              id="project-transition-reason"
+              label="Written reason (required)"
+              error={error}
+            >
+              <textarea
+                id="project-transition-reason"
+                rows={3}
+                value={reason}
+                onChange={(e) => {
+                  setReason(e.target.value);
+                  if (error) setError('');
+                }}
+                placeholder={
+                  isReopen
+                    ? 'Explain why this closed project is being reopened (e.g., follow-up audit inquiry)...'
+                    : 'Explain why this project is moving back to Active...'
+                }
+                aria-required="true"
+                className="w-full rounded-xl border border-[#DFE6E2] bg-[#FAFBFB] px-3.5 py-2.5 text-[13px] text-[#141F1A] placeholder-[#65756E] focus:border-[#118253] focus:bg-white focus:outline-none"
+              />
+            </FormField>
+          )}
+
+          {!transition.requiresReason && error && (
+            <p role="alert" className="text-[12px] font-medium text-[#B42318]">
+              {error}
+            </p>
+          )}
+
+          <p className="text-[11px] text-[#6C7B74]">
+            Simulated frontend demo state only — no backend persistence or server-side authorization is enforced.
+          </p>
+        </div>
+
+        {/* Footer */}
+        <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-[#E5EAE7] bg-[#FAFBFB] px-5 py-3.5 sm:px-6">
+          <button
+            type="button"
+            onClick={onCancel}
+            className="rounded-xl px-4 py-2 text-[13px] font-medium text-[#52615A] transition-colors hover:bg-[#EDF2EF] hover:text-[#141F1A] focus-visible:outline-2 focus-visible:outline-[#118253]"
+          >
+            Cancel
+          </button>
+          <button
+            type="submit"
+            disabled={isBlockedClose}
+            className={`rounded-xl px-4 py-2 text-[13px] font-semibold text-white transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#118253] disabled:cursor-not-allowed disabled:opacity-50 ${
+              isBackward
+                ? 'bg-[#B45309] hover:bg-[#92400E]'
+                : 'bg-[#118253] hover:bg-[#0C6842]'
+            }`}
+          >
+            {confirmLabel}
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+}
+
 export function ProjectsView({
   projects,
   objectives = [],
@@ -430,6 +820,7 @@ export function ProjectsView({
   controlTests = [],
   evidence = [],
   issues = [],
+  historyEntries = [],
   visibleProjectIds,
   scopeLabel,
   readOnly = false,
@@ -439,6 +830,7 @@ export function ProjectsView({
   ownerOptions = ['Elena Vance', 'Hannah Lindqvist', 'Nadia Okafor', 'David Park', 'Marcus Chen'],
   onNavigate,
   onEditProject,
+  onTransitionProject,
   onSaveObjective,
   onUpdateObjectiveProgress,
   onDeleteObjective,
@@ -448,16 +840,17 @@ export function ProjectsView({
   const [statusFilter, setStatusFilter] = useState('All');
   const [sortBy, setSortBy] = useState<SortOption>('date-asc');
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
+  const [detailTab, setDetailTab] = useState<RecordDetailTabId>('details');
+  const [activeTransition, setActiveTransition] =
+    useState<ProjectTransitionOption | null>(null);
   const [isObjectiveModalOpen, setIsObjectiveModalOpen] = useState(false);
   const [editingObjective, setEditingObjective] =
     useState<ProjectObjectiveItem | null>(null);
   const [deletingObjective, setDeletingObjective] =
     useState<ProjectObjectiveItem | null>(null);
 
-  const canEditObjectives =
-    canManageProjects && !readOnly && Boolean(onSaveObjective);
-  const canDeleteObjectives =
-    canManageProjects && !readOnly && Boolean(onDeleteObjective);
+  const canManageLifecycle =
+    canManageProjects && !readOnly && Boolean(onTransitionProject);
 
   const scopedProjects = useMemo(() => {
     if (visibleProjectIds === 'all') return projects;
@@ -468,6 +861,32 @@ export function ProjectsView({
   const selectedProject = useMemo(
     () => scopedProjects.find((p) => p.id === selectedProjectId) ?? null,
     [scopedProjects, selectedProjectId],
+  );
+
+  const isSelectedProjectClosed = selectedProject
+    ? isProjectClosed(selectedProject.status)
+    : false;
+  const canEditSelectedProject =
+    canManageProjects && !readOnly && !isSelectedProjectClosed;
+  const canEditObjectives =
+    canEditSelectedProject && Boolean(onSaveObjective);
+  const canDeleteObjectives =
+    canEditSelectedProject && Boolean(onDeleteObjective);
+
+  const availableTransitions = useMemo(
+    () =>
+      selectedProject
+        ? getAvailableProjectTransitions(selectedProject.status)
+        : [],
+    [selectedProject],
+  );
+
+  const selectedProjectClosureBlockers = useMemo(
+    () =>
+      selectedProject
+        ? getProjectClosureBlockers(selectedProject.id, controlTests, issues)
+        : null,
+    [controlTests, issues, selectedProject],
   );
 
   const hasSelectedProjectStructuredObjectives = useMemo(() => {
@@ -513,22 +932,39 @@ export function ProjectsView({
     };
   }, [controlTests, controls, evidence, issues, objectives, risks, selectedProject]);
 
-  // Close drawer cleanly on Escape when stacked Objective dialogs aren't open
+  // Close drawer cleanly on Escape when stacked dialogs aren't open
   useEffect(() => {
-    if (!selectedProject || isObjectiveModalOpen || deletingObjective) return;
+    if (
+      !selectedProject ||
+      isObjectiveModalOpen ||
+      deletingObjective ||
+      activeTransition
+    ) {
+      return;
+    }
     const handleEsc = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setSelectedProjectId(null);
     };
     window.addEventListener('keydown', handleEsc);
     return () => window.removeEventListener('keydown', handleEsc);
-  }, [deletingObjective, isObjectiveModalOpen, selectedProject]);
+  }, [activeTransition, deletingObjective, isObjectiveModalOpen, selectedProject]);
 
-  // Reset objective modals whenever selected project changes or closes
+  // Reset stacked modals whenever selected project changes or closes
   useEffect(() => {
+    setDetailTab('details');
+    setActiveTransition(null);
     setIsObjectiveModalOpen(false);
     setEditingObjective(null);
     setDeletingObjective(null);
   }, [selectedProjectId]);
+
+  const selectedProjectHistory = useMemo(
+    () =>
+      selectedProject
+        ? getRecordHistory(historyEntries, 'project', selectedProject.id)
+        : [],
+    [historyEntries, selectedProject],
+  );
 
   // Clear selection if role switch hides the selected project
   useEffect(() => {
@@ -642,9 +1078,9 @@ export function ProjectsView({
           sublabel={`${summary.active} active · ${summary.inReview} in review`}
         />
         <CompactStatCard
-          label="Completed"
+          label="Closed"
           value={summary.completed}
-          sublabel="Closed cycles"
+          sublabel="Completed cycles"
         />
         <CompactStatCard
           label="Avg. Progress"
@@ -669,9 +1105,9 @@ export function ProjectsView({
               onChange={setStatusFilter}
               options={[
                 { value: 'All', label: 'All Statuses' },
-                { value: 'Active', label: 'Active' },
-                { value: 'In Review', label: 'In Review' },
-                { value: 'Completed', label: 'Completed' },
+                { value: 'Active', label: PROJECT_STATUS_LONG_LABELS.Active },
+                { value: 'In Review', label: PROJECT_STATUS_LONG_LABELS['In Review'] },
+                { value: 'Completed', label: PROJECT_STATUS_LONG_LABELS.Completed },
               ]}
             />
           }
@@ -683,9 +1119,9 @@ export function ProjectsView({
               onChange={setStatusFilter}
               options={[
                 { value: 'All', label: 'All Statuses' },
-                { value: 'Active', label: 'Active' },
-                { value: 'In Review', label: 'In Review' },
-                { value: 'Completed', label: 'Completed' },
+                { value: 'Active', label: PROJECT_STATUS_LONG_LABELS.Active },
+                { value: 'In Review', label: PROJECT_STATUS_LONG_LABELS['In Review'] },
+                { value: 'Completed', label: PROJECT_STATUS_LONG_LABELS.Completed },
               ]}
             />
           }
@@ -773,7 +1209,7 @@ export function ProjectsView({
       ) : (
         <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2 xl:grid-cols-3">
           {filteredProjects.map((project) => {
-            const isCompleted = project.status === 'Completed';
+            const isCompleted = isProjectClosed(project.status);
             return (
               <button
                 key={project.id}
@@ -786,10 +1222,19 @@ export function ProjectsView({
                     <span className="font-mono text-[11.5px] font-semibold text-[#118253] tabular-nums">
                       {project.id}
                     </span>
-                    <StatusBadge
-                      label={project.status}
-                      tone={STATUS_TONE[project.status]}
-                    />
+                    <div className="inline-flex items-center gap-1.5">
+                      {isCompleted && (
+                        <Lock
+                          className="h-3.5 w-3.5 shrink-0 text-[#6C7B74]"
+                          strokeWidth={2}
+                          aria-label="Closed read-only project"
+                        />
+                      )}
+                      <StatusBadge
+                        label={PROJECT_STATUS_LABELS[project.status]}
+                        tone={STATUS_TONE[project.status]}
+                      />
+                    </div>
                   </div>
 
                   <p className="mt-2 text-[11px] font-semibold uppercase tracking-[0.04em] text-[#6C7B74]">
@@ -817,7 +1262,7 @@ export function ProjectsView({
                   <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-[#EDF2EF]">
                     <div
                       className={`h-full rounded-full transition-all duration-300 ${
-                        isCompleted ? 'bg-[#1D6FD1]' : 'bg-[#1CA063]'
+                        isCompleted ? 'bg-[#6C7B74]' : 'bg-[#1CA063]'
                       }`}
                       style={{ width: `${project.progress}%` }}
                     />
@@ -829,7 +1274,7 @@ export function ProjectsView({
                     </span>
                     <span className="whitespace-nowrap font-mono tabular-nums">
                       {isCompleted && project.completedDate
-                        ? `Done ${formatDate(project.completedDate)}`
+                        ? `Closed ${formatDate(project.completedDate)}`
                         : `Due ${formatDate(project.targetDate)}`}
                     </span>
                   </div>
@@ -852,10 +1297,10 @@ export function ProjectsView({
             type="button"
             onClick={() => setSelectedProjectId(null)}
             aria-label="Close project details backdrop"
-            className="fixed inset-0 bg-[#141F1A]/35 backdrop-blur-[1px]"
+            className="animate-backdrop-enter fixed inset-0 bg-[#141F1A]/35 backdrop-blur-[1px]"
           />
 
-          <div className="relative z-10 flex max-h-[90dvh] w-full max-w-[600px] flex-col overflow-hidden rounded-2xl border border-[#E5EAE7] bg-white shadow-xl">
+          <div className="animate-modal-enter relative z-10 flex max-h-[90dvh] w-full max-w-[600px] flex-col overflow-hidden rounded-2xl border border-[#E5EAE7] bg-white shadow-xl">
             {/* Modal Header */}
             <div className="flex shrink-0 items-start justify-between gap-3 border-b border-[#E5EAE7] px-5 py-4 sm:px-6">
               <div className="min-w-0">
@@ -864,9 +1309,15 @@ export function ProjectsView({
                     {selectedProject.id}
                   </span>
                   <StatusBadge
-                    label={selectedProject.status}
+                    label={PROJECT_STATUS_LABELS[selectedProject.status]}
                     tone={STATUS_TONE[selectedProject.status]}
                   />
+                  {isSelectedProjectClosed && (
+                    <span className="inline-flex items-center gap-1 rounded-md border border-[#D8E0DC] bg-[#F4F6F5] px-2 py-0.5 text-[11px] font-semibold text-[#52615A]">
+                      <Lock className="h-3 w-3" strokeWidth={2} aria-hidden="true" />
+                      Read-only
+                    </span>
+                  )}
                   <span className="text-[12px] text-[#6C7B74]">
                     {selectedProject.type}
                   </span>
@@ -889,8 +1340,190 @@ export function ProjectsView({
               </button>
             </div>
 
+            <RecordDetailTabs
+              activeTab={detailTab}
+              onTabChange={setDetailTab}
+              historyCount={selectedProjectHistory.length}
+              idPrefix="project-detail"
+            />
+
             {/* Scrollable Modal Body */}
             <div className="subtle-scroll flex-1 space-y-5 overflow-y-auto px-5 py-4 sm:px-6">
+              {detailTab === 'history' ? (
+                <div
+                  id="project-detail-panel-history"
+                  role="tabpanel"
+                  aria-labelledby="project-detail-tab-history"
+                  className="animate-content-enter"
+                >
+                  <HistoryTimeline
+                    entries={selectedProjectHistory}
+                    variant="compact"
+                    showCoverageNote
+                    coverageNoteText="Shows curated demo entries and the latest G-03 lifecycle transition metadata recorded on this project. Earlier intermediate transitions are not persisted in this prototype."
+                    emptyTitle={`No demo history for ${selectedProject.id}`}
+                    emptyDescription="This project has no recorded demo sample events or lifecycle transitions in the current session."
+                  />
+                </div>
+              ) : (
+              <div
+                id="project-detail-panel-details"
+                role="tabpanel"
+                aria-labelledby="project-detail-tab-details"
+                className="animate-content-enter space-y-5"
+              >
+              {/* Closed project read-only banner */}
+              {isSelectedProjectClosed && (
+                <div
+                  role="status"
+                  className="flex items-start gap-2.5 rounded-xl border border-[#D8E0DC] bg-[#F4F6F5] px-3.5 py-3 text-[12.5px] leading-relaxed text-[#37463F]"
+                >
+                  <Lock
+                    className="mt-0.5 h-4 w-4 shrink-0 text-[#52615A]"
+                    strokeWidth={2}
+                    aria-hidden="true"
+                  />
+                  <div className="min-w-0">
+                    <p className="font-semibold text-[#141F1A]">
+                      Project Closed — Read-only
+                    </p>
+                    <p className="mt-0.5 text-[12px] text-[#52615A]">
+                      Editing and objective updates are disabled while this project is in the
+                      Closed state. All details remain viewable for audit reference.
+                      {canManageLifecycle &&
+                        ' Managers can reopen it below with a written reason.'}
+                    </p>
+                  </div>
+                </div>
+              )}
+
+              {/* Lifecycle Status & Controls */}
+              <section className="rounded-xl border border-[#ECEFED] bg-[#FAFBFB] p-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-[12px] font-semibold uppercase tracking-[0.06em] text-[#52615A]">
+                    Lifecycle Status
+                  </h3>
+                  <span className="text-[11px] font-medium text-[#6C7B74]">
+                    Demo workflow controls
+                  </span>
+                </div>
+
+                {/* 3-stage visual rail */}
+                <ol
+                  className="mt-2.5 flex flex-wrap items-center gap-1.5"
+                  aria-label="Project lifecycle stages"
+                >
+                  {PROJECT_STATUS_ORDER.map((stage, idx) => {
+                    const currentIdx = PROJECT_STATUS_ORDER.indexOf(
+                      selectedProject.status,
+                    );
+                    const isCurrent = stage === selectedProject.status;
+                    const isDone = idx < currentIdx;
+                    return (
+                      <li key={stage} className="inline-flex items-center gap-1.5">
+                        <span
+                          aria-current={isCurrent ? 'step' : undefined}
+                          className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11.5px] font-semibold ${
+                            isCurrent
+                              ? isProjectClosed(stage)
+                                ? 'border-[#52615A] bg-[#52615A] text-white'
+                                : 'border-[#118253] bg-[#118253] text-white'
+                              : isDone
+                                ? 'border-[#CBE3D5] bg-[#ECF7F1] text-[#0C6842]'
+                                : 'border-[#E5EAE7] bg-white text-[#6C7B74]'
+                          }`}
+                        >
+                          {isDone && (
+                            <CheckCircle2 className="h-3 w-3 shrink-0" strokeWidth={2.2} aria-hidden="true" />
+                          )}
+                          {isCurrent && isProjectClosed(stage) && (
+                            <Lock className="h-3 w-3 shrink-0" strokeWidth={2.2} aria-hidden="true" />
+                          )}
+                          <span>{PROJECT_STATUS_LABELS[stage]}</span>
+                        </span>
+                        {idx < PROJECT_STATUS_ORDER.length - 1 && (
+                          <ChevronRight
+                            className="h-3.5 w-3.5 shrink-0 text-[#BAC6C0]"
+                            strokeWidth={2}
+                            aria-hidden="true"
+                          />
+                        )}
+                      </li>
+                    );
+                  })}
+                </ol>
+
+                {/* Latest transition audit note (demo state) */}
+                {selectedProject.lastTransitionAction &&
+                  selectedProject.lastTransitionAt && (
+                    <div className="mt-2.5 rounded-lg border border-[#E5EAE7] bg-white px-3 py-2 text-[11.5px] leading-relaxed text-[#52615A]">
+                      <span className="font-semibold text-[#141F1A]">
+                        {PROJECT_TRANSITION_ACTION_LABELS[selectedProject.lastTransitionAction]}
+                      </span>{' '}
+                      by{' '}
+                      <span className="font-medium text-[#37463F]">
+                        {selectedProject.lastTransitionBy ?? 'Demo User'}
+                      </span>{' '}
+                      on{' '}
+                      <span className="font-mono tabular-nums">
+                        {formatDate(selectedProject.lastTransitionAt)}
+                      </span>
+                      {selectedProject.lastTransitionReason && (
+                        <p className="mt-1 text-[#37463F]">
+                          <strong className="font-medium text-[#52615A]">Reason:</strong>{' '}
+                          {selectedProject.lastTransitionReason}
+                        </p>
+                      )}
+                    </div>
+                  )}
+
+                {/* Valid next-step lifecycle buttons (Admin / PM only) */}
+                {canManageLifecycle && availableTransitions.length > 0 && (
+                  <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-[#E6ECE9] pt-3">
+                    {availableTransitions.map((option) => {
+                      const isPrimary =
+                        option.kind === 'forward' || option.kind === 'close';
+                      const isBackward = option.kind === 'backward';
+                      const isReopen = option.kind === 'reopen';
+                      return (
+                        <button
+                          key={`${option.kind}-${option.targetStatus}`}
+                          type="button"
+                          onClick={() => setActiveTransition(option)}
+                          className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-[12.5px] font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#118253] ${
+                            isPrimary
+                              ? 'bg-[#118253] text-white hover:bg-[#0C6842]'
+                              : isBackward
+                                ? 'border border-[#E6C98F] bg-[#FFFBEB] text-[#92400E] hover:bg-[#FEF3C7]'
+                                : isReopen
+                                  ? 'border border-[#118253]/40 bg-[#ECF7F1] text-[#0C6842] hover:border-[#118253] hover:bg-[#DCF2E5]'
+                                  : 'border border-[#DCE4DF] bg-white text-[#37463F] hover:bg-[#F3F6F4]'
+                          }`}
+                        >
+                          {isBackward && (
+                            <ArrowLeft className="h-3.5 w-3.5" strokeWidth={2.2} aria-hidden="true" />
+                          )}
+                          {isReopen && (
+                            <RotateCcw className="h-3.5 w-3.5" strokeWidth={2.2} aria-hidden="true" />
+                          )}
+                          <span>{option.label}</span>
+                          {isPrimary && (
+                            <ArrowRight className="h-3.5 w-3.5" strokeWidth={2.2} aria-hidden="true" />
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {!canManageLifecycle && (
+                  <p className="mt-2.5 flex items-center gap-1.5 border-t border-[#E6ECE9] pt-2.5 text-[11.5px] text-[#65756E]">
+                    <Lock className="h-3.5 w-3.5 shrink-0 text-[#788780]" strokeWidth={2} aria-hidden="true" />
+                    <span>Lifecycle transitions and reopening require Admin or Project Manager role.</span>
+                  </p>
+                )}
+              </section>
+
               {/* A. Project Overview */}
               <section>
                 <h3 className="text-[12px] font-semibold uppercase tracking-[0.06em] text-[#52615A]">
@@ -922,13 +1555,13 @@ export function ProjectsView({
                   </div>
                   <div>
                     <dt className="text-[#6C7B74]">
-                      {selectedProject.status === 'Completed' &&
+                      {isSelectedProjectClosed &&
                       selectedProject.completedDate
-                        ? 'Completed Date'
+                        ? 'Closed Date'
                         : 'Target Date'}
                     </dt>
                     <dd className="mt-0.5 font-mono font-medium text-[#141F1A] tabular-nums">
-                      {selectedProject.status === 'Completed' &&
+                      {isSelectedProjectClosed &&
                       selectedProject.completedDate
                         ? formatDate(selectedProject.completedDate)
                         : formatDate(selectedProject.targetDate)}
@@ -948,8 +1581,8 @@ export function ProjectsView({
                   <div className="mt-1.5 h-2 w-full overflow-hidden rounded-full bg-[#EDF2EF]">
                     <div
                       className={`h-full rounded-full transition-all duration-300 ${
-                        selectedProject.status === 'Completed'
-                          ? 'bg-[#1D6FD1]'
+                        isSelectedProjectClosed
+                          ? 'bg-[#6C7B74]'
                           : 'bg-[#1CA063]'
                       }`}
                       style={{ width: `${selectedProject.progress}%` }}
@@ -1272,11 +1905,13 @@ export function ProjectsView({
                   })}
                 </div>
               </section>
+              </div>
+              )}
             </div>
 
             {/* Modal Footer */}
             <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-t border-[#E5EAE7] bg-[#FAFBFB] px-5 py-3.5 sm:px-6">
-              {canManageProjects ? (
+              {canEditSelectedProject ? (
                 <>
                   <span className="text-[12px] text-[#65756E]">
                     Demo edit updates session state only.
@@ -1305,7 +1940,11 @@ export function ProjectsView({
                 <>
                   <div className="inline-flex items-center gap-2 text-[12px] font-medium text-[#52615A]">
                     <Lock className="h-3.5 w-3.5 text-[#788780]" strokeWidth={2} aria-hidden="true" />
-                    <span>Read-only access in this role</span>
+                    <span>
+                      {isSelectedProjectClosed
+                        ? 'Closed project — editing disabled (read-only)'
+                        : 'Read-only access in this role'}
+                    </span>
                   </div>
                   <button
                     type="button"
@@ -1413,6 +2052,25 @@ export function ProjectsView({
             )}
           </ConfirmDialog>
         )}
+      {selectedProject && activeTransition && canManageLifecycle && onTransitionProject && (
+        <ProjectTransitionModal
+          project={selectedProject}
+          transition={activeTransition}
+          closureBlockers={selectedProjectClosureBlockers}
+          canOpenControlTesting={allowedViewIds.has('control-testing')}
+          onCancel={() => setActiveTransition(null)}
+          onOpenControlTesting={() => {
+            setActiveTransition(null);
+            setSelectedProjectId(null);
+            onNavigate('control-testing');
+          }}
+          onConfirm={(reason) =>
+            onTransitionProject(selectedProject.id, activeTransition.targetStatus, {
+              reason,
+            })
+          }
+        />
+      )}
     </div>
   );
 }

@@ -994,26 +994,26 @@ export function RiskAssessmentView({
         ) : (
           <>
             {/* Tablet & Desktop Table — zero horizontal scroll at md, lg, and xl+ */}
-            <div className="hidden md:block">
+            <div className="hidden overflow-x-auto subtle-scroll md:block">
               <table className="w-full table-fixed border-collapse text-left">
                 <thead>
                   <tr className="border-b border-[#ECEFED] bg-[#F7F9F8] text-[11px] font-semibold text-[#5C6B64]">
                     <th className="w-[12%] py-2.5 pl-3.5 pr-1.5 xl:w-[8.5%] xl:pl-4">
                       Risk ID
                     </th>
-                    <th className="w-[29%] px-2 py-2.5 xl:w-[21%]">
+                    <th className="w-[26%] px-2 py-2.5 xl:w-[19.5%]">
                       Risk Name
                     </th>
-                    <th className="w-[10%] px-1.5 py-2.5 xl:w-[8%]">
+                    <th className="w-[9%] px-1.5 py-2.5 xl:w-[7.5%]">
                       Project
                     </th>
-                    <th className="hidden px-1 py-2.5 text-center xl:table-cell xl:w-[7.5%]">
+                    <th className="hidden px-1 py-2.5 text-center xl:table-cell xl:w-[7%]">
                       Likelihood
                     </th>
-                    <th className="hidden px-1 py-2.5 text-center xl:table-cell xl:w-[6.5%]">
+                    <th className="hidden px-1 py-2.5 text-center xl:table-cell xl:w-[6%]">
                       Impact
                     </th>
-                    <th className="w-[11%] px-1.5 py-2.5 text-center xl:w-[7.5%]">
+                    <th className="w-[10%] px-1.5 py-2.5 text-center xl:w-[7.5%]">
                       <span className="leading-tight">
                         Inherent
                         <br className="hidden xl:inline" />
@@ -1027,10 +1027,10 @@ export function RiskAssessmentView({
                     <th className="hidden px-2 py-2.5 xl:table-cell xl:w-[10.5%]">
                       Owner
                     </th>
-                    <th className="w-[14%] px-1.5 py-2.5 xl:w-[11%]">
+                    <th className="w-[15%] px-1.5 py-2.5 xl:w-[11.5%]">
                       Treatment
                     </th>
-                    <th className="w-[13%] py-2.5 pl-1.5 pr-3.5 text-right xl:w-[11%] xl:pr-4">
+                    <th className="w-[17%] py-2.5 pl-1.5 pr-3.5 text-right xl:w-[13.5%] xl:pr-4">
                       Due Date
                     </th>
                   </tr>
@@ -1333,11 +1333,11 @@ export function RiskAssessmentView({
           >
             <button
               type="button"
-              className="fixed inset-0 bg-[#141F1A]/35 backdrop-blur-[1px]"
+              className="animate-backdrop-enter fixed inset-0 bg-[#141F1A]/35 backdrop-blur-[1px]"
               onClick={() => setSelectedRiskId(null)}
               aria-label="Close risk details backdrop"
             />
-            <div className="relative z-10 flex max-h-[90dvh] w-full max-w-[560px] flex-col overflow-hidden rounded-2xl border border-[#E5EAE7] bg-white shadow-xl">
+            <div className="animate-modal-enter relative z-10 flex max-h-[90dvh] w-full max-w-[560px] flex-col overflow-hidden rounded-2xl border border-[#E5EAE7] bg-white shadow-xl">
               <div className="flex shrink-0 items-start justify-between gap-4 border-b border-[#E5EAE7] px-5 py-4 sm:px-6">
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">

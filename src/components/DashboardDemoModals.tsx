@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { X } from 'lucide-react';
+import { X, Lock } from 'lucide-react';
 import { INITIAL_TEAM } from '../data/mockData';
 import type {
   ControlItem,
@@ -7,7 +7,12 @@ import type {
   ProjectItem,
   ProjectTypeConfig,
 } from '../types/grc';
-import { FormField, INPUT_CLASS, SELECT_CLASS } from './ui/DesignSystem';
+import {
+  getProjectStatusLabel,
+  getProjectStatusTone,
+  isProjectClosed,
+} from '../utils/projectLifecycle';
+import { FormField, INPUT_CLASS, SELECT_CLASS, StatusBadge } from './ui/DesignSystem';
 
 const DEFAULT_PROJECT_OWNERS = Array.from(
   new Set(INITIAL_TEAM.filter((m) => m.role !== 'Auditor' && m.status === 'Active').map((m) => m.name)),
@@ -26,12 +31,6 @@ const DEFAULT_PROJECT_TYPES: ProjectItem['type'][] = [
   'Continuous Monitoring',
   'Vendor Review',
   'Regulatory',
-];
-
-const PROJECT_STATUSES: ProjectItem['status'][] = [
-  'Active',
-  'In Review',
-  'Completed',
 ];
 
 interface CreateProjectDemoModalProps {
@@ -58,6 +57,7 @@ export function CreateProjectDemoModal({
   onSaveProject,
 }: CreateProjectDemoModalProps) {
   const isEdit = mode === 'edit' && Boolean(initialProject);
+  const isClosedEdit = isEdit && Boolean(initialProject && isProjectClosed(initialProject.status));
 
   const availableProjectTypes = projectTypeConfigs
     ? projectTypeConfigs
@@ -149,9 +149,15 @@ export function CreateProjectDemoModal({
       return;
     }
 
+    if (isClosedEdit) {
+      setError('Closed projects are read-only. Reopen the project from Project Details to make changes.');
+      return;
+    }
+
+    const effectiveStatus = isEdit && initialProject ? initialProject.status : 'Active';
     const clampedProgress = Math.max(
       0,
-      Math.min(100, status === 'Completed' ? 100 : Math.round(progress)),
+      Math.min(100, isProjectClosed(effectiveStatus) ? 100 : Math.round(progress)),
     );
 
     const saved: ProjectItem = isEdit && initialProject
@@ -161,14 +167,11 @@ export function CreateProjectDemoModal({
           framework,
           type: projectType,
           owner,
-          status,
+          status: initialProject.status,
           progress: clampedProgress,
           startDate: startDate || initialProject.startDate,
           targetDate,
-          completedDate:
-            status === 'Completed'
-              ? initialProject.completedDate ?? '2026-12-29'
-              : undefined,
+          completedDate: initialProject.completedDate,
           description: description.trim() || undefined,
         }
       : {
@@ -212,12 +215,12 @@ export function CreateProjectDemoModal({
         type="button"
         onClick={onClose}
         aria-label="Close project modal backdrop"
-        className="fixed inset-0 bg-[#141F1A]/35 backdrop-blur-[1px]"
+        className="animate-backdrop-enter fixed inset-0 bg-[#141F1A]/35 backdrop-blur-[1px]"
       />
 
       <form
         onSubmit={handleSubmit}
-        className="relative z-10 flex max-h-[90dvh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-[#E5EAE7] bg-white shadow-xl"
+        className="animate-modal-enter relative z-10 flex max-h-[90dvh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-[#E5EAE7] bg-white shadow-xl"
       >
         <div className="flex shrink-0 items-start justify-between gap-4 border-b border-[#E5EAE7] px-5 py-4 sm:px-6">
           <div>
@@ -244,17 +247,30 @@ export function CreateProjectDemoModal({
         </div>
 
         <div className="subtle-scroll flex-1 space-y-3.5 overflow-y-auto px-5 py-4 sm:px-6">
+          {isClosedEdit && (
+            <div
+              role="alert"
+              className="flex items-start gap-2 rounded-xl border border-[#D8E0DC] bg-[#F4F6F5] px-3.5 py-2.5 text-[12px] leading-relaxed text-[#37463F]"
+            >
+              <Lock className="mt-0.5 h-4 w-4 shrink-0 text-[#52615A]" strokeWidth={2} aria-hidden="true" />
+              <span>
+                This project is <strong>Closed</strong> and read-only. Reopen it via the
+                lifecycle controls in Project Details before editing.
+              </span>
+            </div>
+          )}
           <FormField id="proj-name-input" label="Project name" error={error}>
             <input
               id="proj-name-input"
               type="text"
+              disabled={isClosedEdit}
               value={name}
               onChange={(e) => {
                 setName(e.target.value);
                 if (error) setError('');
               }}
               placeholder="e.g. Q2 Cloud Security Readiness Review"
-              className={INPUT_CLASS}
+              className={`${INPUT_CLASS} disabled:cursor-not-allowed disabled:opacity-60`}
             />
           </FormField>
 
@@ -326,21 +342,19 @@ export function CreateProjectDemoModal({
             </FormField>
 
             {isEdit ? (
-              <FormField id="proj-status" label="Status">
-                <select
-                  id="proj-status"
-                  value={status}
-                  onChange={(e) =>
-                    setStatus(e.target.value as ProjectItem['status'])
-                  }
-                  className={SELECT_CLASS}
+              <FormField id="proj-status-readonly" label="Lifecycle status">
+                <div
+                  id="proj-status-readonly"
+                  className="flex min-h-[42px] items-center justify-between gap-2 rounded-xl border border-[#DFE6E2] bg-[#F6F8F7] px-3.5 py-2"
                 >
-                  {PROJECT_STATUSES.map((s) => (
-                    <option key={s} value={s}>
-                      {s}
-                    </option>
-                  ))}
-                </select>
+                  <StatusBadge
+                    label={getProjectStatusLabel(status)}
+                    tone={getProjectStatusTone(status)}
+                  />
+                  <span className="text-[11px] text-[#65756E]">
+                    Change via Details
+                  </span>
+                </div>
               </FormField>
             ) : (
               <FormField id="proj-start-date" label="Start date">
@@ -408,7 +422,7 @@ export function CreateProjectDemoModal({
               value={description}
               onChange={(e) => setDescription(e.target.value)}
               placeholder="Briefly summarize scope, key stakeholders, and compliance goals..."
-              className="w-full rounded-xl border border-[#DFE6E2] bg-[#FAFBFB] px-3.5 py-2.5 text-[13.5px] text-[#141F1A] placeholder-[#8A9791] transition-colors focus:border-[#118253] focus:bg-white focus:outline-none"
+              className="w-full rounded-xl border border-[#DFE6E2] bg-[#FAFBFB] px-3.5 py-2.5 text-[13.5px] text-[#141F1A] placeholder-[#65756E] transition-colors focus:border-[#118253] focus:bg-white focus:outline-none"
             />
           </FormField>
 
@@ -424,7 +438,8 @@ export function CreateProjectDemoModal({
           </button>
           <button
             type="submit"
-            className="rounded-xl bg-[#118253] px-5 py-2 text-[13.5px] font-semibold text-white transition-colors hover:bg-[#0C6842] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#118253]"
+            disabled={isClosedEdit}
+            className="rounded-xl bg-[#118253] px-5 py-2 text-[13.5px] font-semibold text-white transition-colors hover:bg-[#0C6842] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#118253] disabled:cursor-not-allowed disabled:opacity-50"
           >
             {isEdit ? 'Save Changes' : 'Create Project'}
           </button>
@@ -522,12 +537,12 @@ export function RecordFindingDemoModal({
         type="button"
         onClick={onClose}
         aria-label="Close record finding modal backdrop"
-        className="fixed inset-0 bg-[#141F1A]/35 backdrop-blur-[1px]"
+        className="animate-backdrop-enter fixed inset-0 bg-[#141F1A]/35 backdrop-blur-[1px]"
       />
 
       <form
         onSubmit={handleSubmit}
-        className="relative z-10 flex max-h-[90dvh] w-full max-w-md flex-col overflow-hidden rounded-2xl border border-[#E5EAE7] bg-white shadow-xl"
+        className="animate-modal-enter relative z-10 flex max-h-[90dvh] w-full max-w-md flex-col overflow-hidden rounded-2xl border border-[#E5EAE7] bg-white shadow-xl"
       >
         <div className="flex shrink-0 items-start justify-between gap-4 border-b border-[#E5EAE7] px-5 py-4 sm:px-6">
           <div>
@@ -606,7 +621,7 @@ export function RecordFindingDemoModal({
               value={observation}
               onChange={(e) => setObservation(e.target.value)}
               placeholder="Detail sample evidence reviewed and exception criteria..."
-              className="w-full rounded-xl border border-[#DFE6E2] bg-[#FAFBFB] px-3.5 py-2.5 text-[13.5px] text-[#141F1A] placeholder-[#8A9791] transition-colors focus:border-[#118253] focus:bg-white focus:outline-none"
+              className="w-full rounded-xl border border-[#DFE6E2] bg-[#FAFBFB] px-3.5 py-2.5 text-[13.5px] text-[#141F1A] placeholder-[#65756E] transition-colors focus:border-[#118253] focus:bg-white focus:outline-none"
             />
           </FormField>
         </div>

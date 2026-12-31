@@ -431,6 +431,7 @@ export function MyWorkView({
 
       {/* Active queue panel */}
       <section className="overflow-hidden rounded-2xl border border-[#E5EAE7] bg-white shadow-[var(--shadow-panel)]">
+        <div key={activeTab} className="animate-tab-enter">
         {isLoading ? (
           <TableLoadingSkeleton rows={4} />
         ) : activeTab === 'assigned' ? (
@@ -457,26 +458,26 @@ export function MyWorkView({
           ) : (
             <>
               {/* Desktop & Tablet Table */}
-              <div className="hidden md:block">
+              <div className="hidden overflow-x-auto subtle-scroll md:block">
                 <table className="w-full table-fixed border-collapse text-left">
                   <thead>
                     <tr className="border-b border-[#ECEFED] bg-[#F7F9F8] text-[11px] font-semibold text-[#5C6B64]">
-                      <th className="w-[12%] py-2.5 pl-4 pr-2 lg:w-[10%]">
+                      <th className="w-[12%] py-2.5 pl-4 pr-2 lg:w-[11%]">
                         Test ID
                       </th>
-                      <th className="w-[27%] px-2 py-2.5 lg:w-[24%]">
+                      <th className="w-[27%] px-2 py-2.5 lg:w-[20%]">
                         Control
                       </th>
-                      <th className="hidden px-2 py-2.5 lg:table-cell lg:w-[18%]">
+                      <th className="hidden px-2 py-2.5 lg:table-cell lg:w-[16%]">
                         Project
                       </th>
-                      <th className="w-[15%] px-2 py-2.5 lg:w-[12%]">
+                      <th className="w-[15%] px-2 py-2.5 lg:w-[14%]">
                         Cycle
                       </th>
                       <th className="w-[15%] px-2 py-2.5 lg:w-[12%]">
                         Result
                       </th>
-                      <th className="w-[14%] px-2 py-2.5 lg:w-[11%]">
+                      <th className="w-[14%] px-2 py-2.5 lg:w-[14%]">
                         Tested
                       </th>
                       <th className="w-[17%] py-2.5 pl-1.5 pr-4 text-right lg:w-[13%]">
@@ -612,7 +613,7 @@ export function MyWorkView({
           ) : (
             <>
               {/* Desktop & Tablet Table */}
-              <div className="hidden md:block">
+              <div className="hidden overflow-x-auto subtle-scroll md:block">
                 <table className="w-full table-fixed border-collapse text-left">
                   <thead>
                     <tr className="border-b border-[#ECEFED] bg-[#F7F9F8] text-[11px] font-semibold text-[#5C6B64]">
@@ -760,7 +761,7 @@ export function MyWorkView({
         ) : (
           <>
             {/* Desktop & Tablet Table */}
-            <div className="hidden md:block">
+            <div className="hidden overflow-x-auto subtle-scroll md:block">
               <table className="w-full table-fixed border-collapse text-left">
                 <thead>
                   <tr className="border-b border-[#ECEFED] bg-[#F7F9F8] text-[11px] font-semibold text-[#5C6B64]">
@@ -948,6 +949,7 @@ export function MyWorkView({
             </div>
           </>
         )}
+        </div>
       </section>
 
       <p className="text-[11.5px] text-[#6C7B74]">

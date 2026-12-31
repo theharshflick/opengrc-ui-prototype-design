@@ -1,12 +1,14 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
   Check,
   CheckCircle2,
+  Clock,
   Eye,
   EyeOff,
   Lock,
+  RotateCcw,
 } from 'lucide-react';
 import { BrandLogo } from './BrandLogo';
 import { FormField, INPUT_CLASS } from './ui/DesignSystem';
@@ -29,6 +31,17 @@ const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 export const DEMO_LOGIN_EMAIL = 'admin@opengrc.demo';
 export const DEMO_LOGIN_PASSWORD = 'Demo@123';
 
+const DEMO_MAX_FAILED_ATTEMPTS = 5;
+const DEMO_LOCKOUT_WINDOW_MS = 15 * 60 * 1000;
+const DEMO_LOCKOUT_DURATION_MS = 15 * 60 * 1000;
+
+function formatLockoutCountdown(remainingMs: number): string {
+  const totalSeconds = Math.max(0, Math.ceil(remainingMs / 1000));
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+}
+
 const WORKSPACE_POINTS = [
   'Invitation-only organization access',
   'Role-scoped projects, risks, and controls',
@@ -43,13 +56,43 @@ export function LoginView({ onSignIn, defaultEmail = '' }: LoginViewProps) {
   const [rememberMe, setRememberMe] = useState(true);
   const [errors, setErrors] = useState<LoginErrors>({});
 
+  // Frontend-only demo lockout preview (in-memory only, never persisted)
+  const [failedAttemptTimestamps, setFailedAttemptTimestamps] = useState<number[]>([]);
+  const [lockoutUntil, setLockoutUntil] = useState<number | null>(null);
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+
   // Forgot-password panel state (frontend prototype only)
   const [resetEmail, setResetEmail] = useState(defaultEmail);
   const [resetError, setResetError] = useState<string | undefined>(undefined);
   const [resetSubmitted, setResetSubmitted] = useState(false);
 
+  const lockoutRemainingMs = lockoutUntil ? Math.max(0, lockoutUntil - nowMs) : 0;
+  const isLockedOut = lockoutRemainingMs > 0;
+
+  useEffect(() => {
+    if (!lockoutUntil) return;
+    const tick = () => {
+      const current = Date.now();
+      setNowMs(current);
+      if (current >= lockoutUntil) {
+        setLockoutUntil(null);
+        setFailedAttemptTimestamps([]);
+      }
+    };
+    tick();
+    const timer = window.setInterval(tick, 1000);
+    return () => window.clearInterval(timer);
+  }, [lockoutUntil]);
+
+  const handleResetDemoLockout = () => {
+    setLockoutUntil(null);
+    setFailedAttemptTimestamps([]);
+    setErrors({});
+  };
+
   const handleSignInSubmit = (event: React.FormEvent) => {
     event.preventDefault();
+    if (isLockedOut) return;
     const trimmedEmail = email.replace(/[\u200B-\u200D\uFEFF]/g, '').trim();
     const cleanedPassword = password.replace(/[\u200B-\u200D\uFEFF]/g, '').trim();
     const nextErrors: LoginErrors = {};
@@ -76,12 +119,31 @@ export function LoginView({ onSignIn, defaultEmail = '' }: LoginViewProps) {
       trimmedEmail.toLowerCase() !== DEMO_LOGIN_EMAIL.toLowerCase() ||
       cleanedPassword !== DEMO_LOGIN_PASSWORD
     ) {
+      const current = Date.now();
+      const recentAttempts = [
+        ...failedAttemptTimestamps.filter((ts) => current - ts < DEMO_LOCKOUT_WINDOW_MS),
+        current,
+      ];
+      setFailedAttemptTimestamps(recentAttempts);
+      setNowMs(current);
+
+      if (recentAttempts.length >= DEMO_MAX_FAILED_ATTEMPTS) {
+        setLockoutUntil(current + DEMO_LOCKOUT_DURATION_MS);
+        setErrors({});
+        return;
+      }
+
+      const remaining = DEMO_MAX_FAILED_ATTEMPTS - recentAttempts.length;
       setErrors({
-        form: `Demo login only. Use ${DEMO_LOGIN_EMAIL} / ${DEMO_LOGIN_PASSWORD}.`,
+        form: `Demo login only. Use ${DEMO_LOGIN_EMAIL} / ${DEMO_LOGIN_PASSWORD}. (${remaining} ${
+          remaining === 1 ? 'attempt' : 'attempts'
+        } remaining before 15-minute demo lockout.)`,
       });
       return;
     }
 
+    setFailedAttemptTimestamps([]);
+    setLockoutUntil(null);
     setErrors({});
     onSignIn({ email: trimmedEmail, rememberMe });
   };
@@ -162,7 +224,7 @@ export function LoginView({ onSignIn, defaultEmail = '' }: LoginViewProps) {
                   <p className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[#5C6B64]">
                     Demo credentials
                   </p>
-                  {mode === 'sign-in' && (
+                  {mode === 'sign-in' && !isLockedOut && (
                     <button
                       type="button"
                       onClick={handleFillDemoCredentials}
@@ -221,7 +283,46 @@ export function LoginView({ onSignIn, defaultEmail = '' }: LoginViewProps) {
                   className="mt-5 space-y-3.5"
                   aria-label="Sign in form"
                 >
-                  {errors.form && (
+                  {isLockedOut && (
+                    <div
+                      role="alert"
+                      aria-live="polite"
+                      className="animate-section-expand space-y-2.5 rounded-xl border border-[#F2CF8C] bg-[#FEF7E8] p-3.5 text-[12px] leading-snug text-[#7A4904]"
+                    >
+                      <div className="flex items-start gap-2">
+                        <Clock
+                          className="mt-0.5 h-4 w-4 shrink-0 text-[#9A5B06]"
+                          strokeWidth={2.1}
+                          aria-hidden="true"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <p className="font-semibold text-[#5F3802]">
+                            Account temporarily locked (demo state)
+                          </p>
+                          <p className="mt-0.5">
+                            5 failed sign-in attempts occurred within 15 minutes. Login is temporarily unavailable for{' '}
+                            <span className="font-mono font-semibold text-[#5F3802] tabular-nums">
+                              {formatLockoutCountdown(lockoutRemainingMs)}
+                            </span>
+                            .
+                          </p>
+                          <p className="mt-1 text-[11px] text-[#8E5B13]">
+                            UI demonstration only — no real authentication or security lockout is enforced.
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handleResetDemoLockout}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-[#E5C17A] bg-white px-2.5 py-1.5 text-[11.5px] font-semibold text-[#5F3802] transition-colors hover:bg-[#FDF0D5] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#9A5B06]"
+                      >
+                        <RotateCcw className="h-3 w-3" strokeWidth={2.2} />
+                        <span>Reset demo lockout</span>
+                      </button>
+                    </div>
+                  )}
+
+                  {!isLockedOut && errors.form && (
                     <div
                       role="alert"
                       aria-live="polite"
@@ -249,6 +350,7 @@ export function LoginView({ onSignIn, defaultEmail = '' }: LoginViewProps) {
                       autoCorrect="off"
                       spellCheck={false}
                       required
+                      disabled={isLockedOut}
                       value={email}
                       aria-invalid={Boolean(errors.email)}
                       onChange={(e) => {
@@ -284,6 +386,7 @@ export function LoginView({ onSignIn, defaultEmail = '' }: LoginViewProps) {
                         autoCorrect="off"
                         spellCheck={false}
                         required
+                        disabled={isLockedOut}
                         value={password}
                         aria-invalid={Boolean(errors.password)}
                         onChange={(e) => {
@@ -345,9 +448,12 @@ export function LoginView({ onSignIn, defaultEmail = '' }: LoginViewProps) {
 
                   <button
                     type="submit"
-                    className="inline-flex h-10 w-full items-center justify-center rounded-xl bg-[#118253] px-4 text-[13.5px] font-semibold text-white transition-colors hover:bg-[#0C6842] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#118253]"
+                    disabled={isLockedOut}
+                    className="inline-flex h-10 w-full items-center justify-center rounded-xl bg-[#118253] px-4 text-[13.5px] font-semibold text-white transition-colors hover:bg-[#0C6842] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#118253] disabled:cursor-not-allowed disabled:bg-[#9FB5AA]"
                   >
-                    Sign In
+                    {isLockedOut
+                      ? `Locked (${formatLockoutCountdown(lockoutRemainingMs)})`
+                      : 'Sign In'}
                   </button>
                 </form>
 

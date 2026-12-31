@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
   Download,
@@ -22,8 +22,11 @@ import {
 import { AcceptInvitationView } from './components/AcceptInvitationView';
 import type { InvitationState } from './components/AcceptInvitationView';
 import { DashboardView } from './components/DashboardView';
+import { DataChecksView } from './components/DataChecksView';
 import { EvidenceView } from './components/EvidenceView';
 import { GlobalSearchView } from './components/GlobalSearchView';
+import { OrganizationHistoryView } from './components/OrganizationHistoryView';
+import { NotFoundView } from './components/NotFoundView';
 import { DEMO_LOGIN_EMAIL, LoginView } from './components/LoginView';
 import {
   IssuesActionsView,
@@ -72,6 +75,11 @@ import {
   INITIAL_TEAM,
   INITIAL_WORKSPACE_SETTINGS,
 } from './data/mockData';
+import {
+  INITIAL_HISTORY_EVENTS,
+  filterHistoryByRoleScope,
+  mergeAndSortHistoryEntries,
+} from './data/historyData';
 import { NAV_ITEMS, NAV_SECTIONS } from './types/grc';
 import type {
   AssignedTaskItem,
@@ -79,8 +87,10 @@ import type {
   ControlItem,
   ControlTestItem,
   ControlTestResult,
+  ControlTestSampleRow,
   CustomFieldConfig,
   EvidenceItem,
+  HistoryEntry,
   IssueActionItem,
   NavItemId,
   ObjectiveStatus,
@@ -102,6 +112,12 @@ import {
   isIssueInProjectScope,
 } from './utils/issues';
 import {
+  getProjectClosureBlockers,
+  getProjectStatusLabel,
+  getProjectTransitionOption,
+  isProjectClosed,
+} from './utils/projectLifecycle';
+import {
   PROTOTYPE_TODAY_ISO,
   buildProjectNameMap,
   downloadRiskCsv,
@@ -111,13 +127,22 @@ import {
   computeMemberAssignmentBreakdown,
   getActiveMemberNames,
 } from './utils/team';
+import type { DataCheckFlaggedRow } from './utils/dataChecks';
+import { useGlobalDialogFocusManager } from './utils/dialogFocus';
 import {
   COMPLETED_TEST_RESULTS,
+  MAX_DEMO_SAMPLE_GRID_ROWS,
+  buildSampleRows,
+  canReviewerSignOffTest,
   canTransitionEvidenceStatus,
   filterControlTestsByScope,
   filterEvidenceByScope,
+  hasAnyTestSignOff,
+  hasSignOffInvalidatingChanges,
   isRecordInProjectScope,
+  isTestPublished,
   mapTestResultToEffectiveness,
+  sampleRowsEqual,
 } from './utils/testing';
 
 const INITIAL_REVIEWED_ISSUE_IDS = INITIAL_ISSUES.filter((i) =>
@@ -171,6 +196,19 @@ export default function App() {
     }
     return true;
   });
+  const [notFoundPath, setNotFoundPath] = useState<string | null>(() => {
+    try {
+      const h = window.location.hash;
+      if (!h || h === '#' || h === '#login' || h === '#invite' || h.startsWith('#invite?')) {
+        return null;
+      }
+      const slug = h.replace(/^#\/?/, '').split('?')[0].trim();
+      const known = NAV_ITEMS.some((item) => item.id === slug);
+      return known ? null : h;
+    } catch {
+      return null;
+    }
+  });
   const [inviteRoute, setInviteRoute] = useState<InvitationState | null>(() => {
     try {
       const h = window.location.hash;
@@ -185,6 +223,35 @@ export default function App() {
     return null;
   });
 
+  useGlobalDialogFocusManager();
+
+  const inviteRouteRef = useRef<InvitationState | null>(inviteRoute);
+  useEffect(() => {
+    inviteRouteRef.current = inviteRoute;
+  }, [inviteRoute]);
+
+  const isSignedOutRef = useRef<boolean>(isSignedOut);
+  useEffect(() => {
+    isSignedOutRef.current = isSignedOut;
+  }, [isSignedOut]);
+
+  const wasSignedOutRef = useRef<boolean>(isSignedOut);
+
+  const clearNotFoundHash = useCallback(() => {
+    setNotFoundPath(null);
+    try {
+      if (window.location.hash && window.location.hash !== '#login') {
+        window.history.replaceState(
+          null,
+          '',
+          `${window.location.pathname}${window.location.search}`,
+        );
+      }
+    } catch {
+      // Ignore history restrictions
+    }
+  }, []);
+
   useEffect(() => {
     const syncHash = () => {
       const h = window.location.hash;
@@ -196,10 +263,42 @@ export default function App() {
               ? 'invalid'
               : 'valid',
         );
+        setNotFoundPath(null);
         setIsSignedOut(false);
-      } else if (h === '#login' || h === '') {
+      } else if (h === '#login') {
         setInviteRoute(null);
+        setNotFoundPath(null);
         setIsSignedOut(true);
+      } else if (h === '' || h === '#') {
+        setInviteRoute(null);
+        setNotFoundPath(null);
+        if (!isSignedOutRef.current) {
+          const fallbackView = defaultViewIdRef.current;
+          setActiveView(fallbackView);
+          try {
+            window.history.replaceState(
+              null,
+              '',
+              `${window.location.pathname}${window.location.search}#${fallbackView}`,
+            );
+          } catch {
+            // Ignore history restrictions
+          }
+        }
+      } else {
+        const slug = h.replace(/^#\/?/, '').split('?')[0].trim();
+        const match = NAV_ITEMS.find((item) => item.id === slug);
+        if (match) {
+          setInviteRoute(null);
+          setNotFoundPath(null);
+          setActiveView(match.id);
+        } else {
+          if (inviteRouteRef.current) {
+            setIsSignedOut(true);
+          }
+          setInviteRoute(null);
+          setNotFoundPath(h);
+        }
       }
     };
     window.addEventListener('hashchange', syncHash);
@@ -237,6 +336,9 @@ export default function App() {
   );
   const [settingsAudit, setSettingsAudit] = useState<SettingsAuditEntry[]>(
     INITIAL_SETTINGS_AUDIT,
+  );
+  const [historyEvents, setHistoryEvents] = useState<HistoryEntry[]>(
+    INITIAL_HISTORY_EVENTS,
   );
   const [createdByPmIds, setCreatedByPmIds] = useState<string[]>([]);
   const [isAddRiskOpen, setIsAddRiskOpen] = useState(false);
@@ -341,6 +443,10 @@ export default function App() {
 
   const defaultViewEntry = roleConfig.navigation[0];
   const defaultViewId: NavItemId = defaultViewEntry?.id ?? 'dashboard';
+  const defaultViewIdRef = useRef<NavItemId>(defaultViewId);
+  useEffect(() => {
+    defaultViewIdRef.current = defaultViewId;
+  }, [defaultViewId]);
   const defaultViewLabel =
     defaultViewEntry?.label ??
     NAV_ITEMS.find((item) => item.id === defaultViewId)?.label ??
@@ -351,6 +457,29 @@ export default function App() {
       setActiveView(defaultViewId);
     }
   }, [activeView, allowedViewIds, defaultViewId]);
+
+  useEffect(() => {
+    const justSignedIn = wasSignedOutRef.current && !isSignedOut;
+    wasSignedOutRef.current = isSignedOut;
+
+    if (isSignedOut || inviteRoute || notFoundPath) {
+      return;
+    }
+
+    const desiredHash = `#${activeView}`;
+    try {
+      if (window.location.hash !== desiredHash) {
+        const nextUrl = `${window.location.pathname}${window.location.search}${desiredHash}`;
+        if (justSignedIn || window.location.hash === '' || window.location.hash === '#' || window.location.hash === '#login') {
+          window.history.replaceState(null, '', nextUrl);
+        } else {
+          window.history.pushState(null, '', nextUrl);
+        }
+      }
+    } catch {
+      // Ignore history restrictions
+    }
+  }, [activeView, inviteRoute, isSignedOut, notFoundPath]);
 
   const activeNavEntry = useMemo(
     () => roleConfig.navigation.find((entry) => entry.id === activeView),
@@ -559,6 +688,13 @@ export default function App() {
         showToast('Cannot edit a project outside your visible scope', 'warning');
         return;
       }
+      if (isProjectClosed(project.status)) {
+        showToast(
+          `${project.id} is Closed and read-only. Reopen it from Project Details to make changes.`,
+          'warning',
+        );
+        return;
+      }
       setEditingProject(project);
       setIsProjectModalOpen(true);
     },
@@ -582,11 +718,25 @@ export default function App() {
           );
           return;
         }
-        if (!projects.some((p) => p.id === saved.id)) {
+        const existing = projects.find((p) => p.id === saved.id);
+        if (!existing) {
           showToast('Project not found in workspace state', 'warning');
           return;
         }
-        setProjects((prev) => prev.map((p) => (p.id === saved.id ? saved : p)));
+        if (isProjectClosed(existing.status)) {
+          showToast(
+            `${saved.id} is Closed and read-only. Reopen it before editing.`,
+            'warning',
+          );
+          return;
+        }
+        // Preserve lifecycle status in edit flow so transitions go through handleTransitionProject
+        const safeUpdated: ProjectItem = {
+          ...saved,
+          status: existing.status,
+          completedDate: existing.completedDate,
+        };
+        setProjects((prev) => prev.map((p) => (p.id === saved.id ? safeUpdated : p)));
         showToast(`${saved.id} updated`, 'success');
       } else {
         setProjects((prev) => [saved, ...prev]);
@@ -605,6 +755,107 @@ export default function App() {
     ],
   );
 
+  const handleTransitionProject = useCallback(
+    (
+      projectId: string,
+      nextStatus: ProjectItem['status'],
+      options?: { reason?: string },
+    ): { ok: boolean; reason?: string } => {
+      if (!roleConfig.canManageProjects || roleConfig.readOnly) {
+        const message = 'Project lifecycle changes are restricted in this role.';
+        showToast(message, 'warning');
+        return { ok: false, reason: message };
+      }
+      if (
+        effectiveVisibleProjectIds !== 'all' &&
+        !effectiveVisibleProjectIds.includes(projectId)
+      ) {
+        const message = 'Cannot transition a project outside your visible scope.';
+        showToast(message, 'warning');
+        return { ok: false, reason: message };
+      }
+      const existing = projects.find((p) => p.id === projectId);
+      if (!existing) {
+        const message = 'Project not found in workspace state.';
+        showToast(message, 'warning');
+        return { ok: false, reason: message };
+      }
+      const transition = getProjectTransitionOption(existing.status, nextStatus);
+      if (!transition) {
+        const message = `Invalid transition from ${getProjectStatusLabel(existing.status)} to ${getProjectStatusLabel(nextStatus)}.`;
+        showToast(message, 'warning');
+        return { ok: false, reason: message };
+      }
+
+      const trimmedReason = options?.reason?.trim() ?? '';
+      if (transition.requiresReason && trimmedReason.length < 5) {
+        const message = 'Please enter a written reason (at least 5 characters).';
+        return { ok: false, reason: message };
+      }
+
+      if (transition.kind === 'close') {
+        // Validate against ALL control tests and issues, never filtered subsets
+        const blockers = getProjectClosureBlockers(projectId, controlTests, issues);
+        if (!blockers.canClose) {
+          const message = `Cannot close ${projectId}: resolve closure blockers before closing.`;
+          showToast(message, 'warning');
+          return { ok: false, reason: message };
+        }
+      }
+
+      const updated: ProjectItem = {
+        ...existing,
+        status: nextStatus,
+        progress: transition.kind === 'close' ? 100 : existing.progress,
+        completedDate:
+          transition.kind === 'close'
+            ? PROTOTYPE_TODAY_ISO
+            : transition.kind === 'reopen'
+              ? undefined
+              : existing.completedDate,
+        lastTransitionAction: transition.kind,
+        lastTransitionAt: PROTOTYPE_TODAY_ISO,
+        lastTransitionBy: currentActorName,
+        lastTransitionReason: trimmedReason || undefined,
+      };
+
+      setProjects((prev) =>
+        prev.map((p) => (p.id === projectId ? updated : p)),
+      );
+
+      if (transition.kind === 'close') {
+        showToast(`${projectId} closed (demo state — read-only enabled)`, 'success');
+      } else if (transition.kind === 'reopen') {
+        showToast(
+          `${projectId} reopened to In Review (demo state)`,
+          'success',
+        );
+      } else if (transition.kind === 'backward') {
+        showToast(
+          `${projectId} moved back to ${getProjectStatusLabel(nextStatus)} (demo state)`,
+          'info',
+        );
+      } else {
+        showToast(
+          `${projectId} moved to ${getProjectStatusLabel(nextStatus)} (demo state)`,
+          'success',
+        );
+      }
+
+      return { ok: true };
+    },
+    [
+      controlTests,
+      currentActorName,
+      effectiveVisibleProjectIds,
+      issues,
+      projects,
+      roleConfig.canManageProjects,
+      roleConfig.readOnly,
+      showToast,
+    ],
+  );
+
   const handleSaveObjective = useCallback(
     (saved: ProjectObjectiveItem, mode: 'create' | 'edit') => {
       if (!roleConfig.canManageProjects || roleConfig.readOnly) {
@@ -617,6 +868,14 @@ export default function App() {
       ) {
         showToast(
           'Cannot modify objectives outside your assigned projects',
+          'warning',
+        );
+        return;
+      }
+      const parentProject = projects.find((p) => p.id === saved.projectId);
+      if (parentProject && isProjectClosed(parentProject.status)) {
+        showToast(
+          `${parentProject.id} is Closed and read-only. Reopen it before modifying objectives.`,
           'warning',
         );
         return;
@@ -642,6 +901,7 @@ export default function App() {
     },
     [
       effectiveVisibleProjectIds,
+      projects,
       roleConfig.canManageProjects,
       roleConfig.readOnly,
       showToast,
@@ -666,6 +926,14 @@ export default function App() {
         );
         return;
       }
+      const parentProject = projects.find((p) => p.id === target.projectId);
+      if (parentProject && isProjectClosed(parentProject.status)) {
+        showToast(
+          `${parentProject.id} is Closed and read-only. Reopen it before updating objectives.`,
+          'warning',
+        );
+        return;
+      }
       const clamped = Math.max(0, Math.min(100, Math.round(progress)));
       setObjectives((prev) =>
         prev.map((obj) =>
@@ -679,6 +947,7 @@ export default function App() {
     [
       effectiveVisibleProjectIds,
       objectives,
+      projects,
       roleConfig.canManageProjects,
       roleConfig.readOnly,
       showToast,
@@ -702,6 +971,12 @@ export default function App() {
       ) {
         const reason =
           'Cannot delete objectives outside your assigned projects';
+        showToast(reason, 'warning');
+        return { ok: false, reason };
+      }
+      const parentProject = projects.find((p) => p.id === target.projectId);
+      if (parentProject && isProjectClosed(parentProject.status)) {
+        const reason = `${parentProject.id} is Closed and read-only. Reopen it before deleting objectives.`;
         showToast(reason, 'warning');
         return { ok: false, reason };
       }
@@ -746,6 +1021,7 @@ export default function App() {
       currentActorName,
       effectiveVisibleProjectIds,
       objectives,
+      projects,
       risks,
       roleConfig.canManageProjects,
       roleConfig.readOnly,
@@ -1015,22 +1291,94 @@ export default function App() {
         return;
       }
 
+      if (
+        saved.result === 'Pass' &&
+        saved.effectiveWithExceptions &&
+        (!saved.effectiveWithExceptionsJustification ||
+          saved.effectiveWithExceptionsJustification.trim().length < 8)
+      ) {
+        showToast(
+          'Written justification is required for Effective with Exceptions',
+          'warning',
+        );
+        return;
+      }
+
+      if (
+        mode === 'edit' &&
+        existing &&
+        isTestPublished(existing) &&
+        (!saved.lastEditReason || saved.lastEditReason.trim().length < 5)
+      ) {
+        showToast(
+          'A written reason is required when editing a published test',
+          'warning',
+        );
+        return;
+      }
+
       const parentControl = controls.find((c) => c.id === saved.controlId);
       const isCompleted = COMPLETED_TEST_RESULTS.has(saved.result);
+      const controlCode = parentControl?.code ?? saved.controlCode;
+      const shouldClearSignOffs =
+        mode === 'edit' &&
+        existing &&
+        hasAnyTestSignOff(existing) &&
+        hasSignOffInvalidatingChanges(existing, saved);
+
       const normalizedTest: ControlTestItem = {
         ...saved,
-        controlCode: parentControl?.code ?? saved.controlCode,
+        controlCode,
         controlName: parentControl?.name ?? saved.controlName,
         testedDate: isCompleted
           ? saved.testedDate || PROTOTYPE_TODAY_ISO
           : saved.testedDate,
+        published:
+          mode === 'edit' && existing
+            ? isTestPublished(existing) || isCompleted || saved.result === 'In Review'
+            : saved.published ?? (isCompleted || saved.result === 'In Review'),
+        effectiveWithExceptions:
+          saved.result === 'Pass' ? Boolean(saved.effectiveWithExceptions) : false,
+        effectiveWithExceptionsJustification:
+          saved.result === 'Pass' && saved.effectiveWithExceptions
+            ? saved.effectiveWithExceptionsJustification?.trim()
+            : undefined,
+        samples:
+          saved.samples && saved.samples.length === saved.sampleSize
+            ? saved.samples
+            : buildSampleRows(
+                saved.sampleSize,
+                controlCode,
+                saved.samples ?? existing?.samples,
+              ),
+        reviewNotes: saved.reviewNotes ?? existing?.reviewNotes,
+        preparerSignOff: shouldClearSignOffs
+          ? undefined
+          : existing?.preparerSignOff ?? saved.preparerSignOff,
+        reviewerSignOff: shouldClearSignOffs
+          ? undefined
+          : existing?.reviewerSignOff ?? saved.reviewerSignOff,
+        signOffClearedNotice: shouldClearSignOffs
+          ? `Preparer and Reviewer sign-offs were cleared on ${PROTOTYPE_TODAY_ISO} after editing this test. Re-sign-off is required.`
+          : existing?.signOffClearedNotice,
+        lastEditReason:
+          mode === 'edit' ? saved.lastEditReason?.trim() || existing?.lastEditReason : undefined,
+        lastEditAt:
+          mode === 'edit' ? PROTOTYPE_TODAY_ISO : undefined,
+        lastEditBy:
+          mode === 'edit' ? currentActorName : undefined,
       };
 
       if (mode === 'edit') {
         setControlTests((prev) =>
           prev.map((t) => (t.id === normalizedTest.id ? normalizedTest : t)),
         );
-        showToast(`${normalizedTest.id} updated`, 'success');
+        showToast(
+          shouldClearSignOffs
+            ? `${normalizedTest.id} updated — prior sign-offs cleared (re-sign-off required)`
+            : `${normalizedTest.id} updated`,
+          shouldClearSignOffs ? 'info' : 'success',
+        );
       } else {
         setControlTests((prev) => [normalizedTest, ...prev]);
         showToast(`${normalizedTest.id} added to Control Testing`, 'success');
@@ -1056,6 +1404,7 @@ export default function App() {
     [
       controlTests,
       controls,
+      currentActorName,
       effectiveVisibleProjectIds,
       roleConfig.canCreateControlTests,
       roleConfig.canEditControlTests,
@@ -1064,11 +1413,48 @@ export default function App() {
     ],
   );
 
+  const handleBulkCreateTests = useCallback(
+    (createdTests: ControlTestItem[]) => {
+      if (!roleConfig.canCreateControlTests) {
+        showToast('Creating control tests is restricted in this role', 'warning');
+        return;
+      }
+      if (createdTests.length === 0) return;
+
+      const validTests = createdTests.filter((item) => {
+        if (!controls.some((c) => c.id === item.controlId)) return false;
+        return isRecordInProjectScope(item.projectIds, effectiveVisibleProjectIds);
+      });
+      if (validTests.length === 0) {
+        showToast('No eligible controls in your visible scope', 'warning');
+        return;
+      }
+
+      const normalized = validTests.map((t) => ({
+        ...t,
+        published: false,
+        samples: buildSampleRows(t.sampleSize, t.controlCode, t.samples),
+      }));
+      setControlTests((prev) => [...normalized, ...prev]);
+      showToast(
+        `Created ${normalized.length} control test${normalized.length === 1 ? '' : 's'} (demo state)`,
+        'success',
+      );
+    },
+    [controls, effectiveVisibleProjectIds, roleConfig.canCreateControlTests, showToast],
+  );
+
   const handleUpdateTestOutcome = useCallback(
     (
       testId: string,
       result: ControlTestResult,
-      details: { notes?: string; exceptionSummary?: string; reviewer?: string },
+      details: {
+        notes?: string;
+        exceptionSummary?: string;
+        reviewer?: string;
+        effectiveWithExceptions?: boolean;
+        effectiveWithExceptionsJustification?: string;
+      },
     ) => {
       if (!roleConfig.canEditControlTests) {
         showToast('Updating test outcomes is restricted in this role', 'warning');
@@ -1093,6 +1479,18 @@ export default function App() {
         );
         return;
       }
+      const isEffWithExc = result === 'Pass' && Boolean(details.effectiveWithExceptions);
+      if (
+        isEffWithExc &&
+        (!details.effectiveWithExceptionsJustification ||
+          details.effectiveWithExceptionsJustification.trim().length < 8)
+      ) {
+        showToast(
+          'Please provide a written justification for Effective with Exceptions',
+          'warning',
+        );
+        return;
+      }
 
       const isCompleted = COMPLETED_TEST_RESULTS.has(result);
       const nextTestedDate = isCompleted
@@ -1101,21 +1499,37 @@ export default function App() {
       const nextReviewedDate =
         result !== 'Not Tested' ? PROTOTYPE_TODAY_ISO : target.reviewedDate;
 
+      const candidate: ControlTestItem = {
+        ...target,
+        result,
+        testedDate: nextTestedDate,
+        reviewedDate: nextReviewedDate,
+        reviewer: details.reviewer?.trim() || currentActorName,
+        notes: details.notes !== undefined ? details.notes.trim() : target.notes,
+        exceptionSummary:
+          result === 'Fail' || result === 'Partial'
+            ? details.exceptionSummary?.trim()
+            : details.exceptionSummary?.trim() || target.exceptionSummary,
+        effectiveWithExceptions: isEffWithExc,
+        effectiveWithExceptionsJustification: isEffWithExc
+          ? details.effectiveWithExceptionsJustification?.trim()
+          : undefined,
+        published: isTestPublished(target) || isCompleted || result === 'In Review',
+      };
+
+      const shouldClearSignOffs =
+        hasAnyTestSignOff(target) && hasSignOffInvalidatingChanges(target, candidate);
+
       setControlTests((prev) =>
         prev.map((t) =>
           t.id === testId
             ? {
-                ...t,
-                result,
-                testedDate: nextTestedDate,
-                reviewedDate: nextReviewedDate,
-                reviewer: details.reviewer?.trim() || currentActorName,
-                notes:
-                  details.notes !== undefined ? details.notes.trim() : t.notes,
-                exceptionSummary:
-                  result === 'Fail' || result === 'Partial'
-                    ? details.exceptionSummary?.trim()
-                    : details.exceptionSummary?.trim() || t.exceptionSummary,
+                ...candidate,
+                preparerSignOff: shouldClearSignOffs ? undefined : target.preparerSignOff,
+                reviewerSignOff: shouldClearSignOffs ? undefined : target.reviewerSignOff,
+                signOffClearedNotice: shouldClearSignOffs
+                  ? `Preparer and Reviewer sign-offs were cleared on ${PROTOTYPE_TODAY_ISO} after outcome changes. Re-sign-off is required.`
+                  : target.signOffClearedNotice,
               }
             : t,
         ),
@@ -1135,11 +1549,18 @@ export default function App() {
           ),
         );
         showToast(
-          `${target.id} marked ${result} · ${target.controlCode} synced to ${nextEffectiveness}`,
-          'success',
+          shouldClearSignOffs
+            ? `${target.id} marked ${result} · Sign-offs cleared (re-sign-off required)`
+            : `${target.id} marked ${result} · ${target.controlCode} synced to ${nextEffectiveness}`,
+          shouldClearSignOffs ? 'info' : 'success',
         );
       } else {
-        showToast(`${target.id} moved to ${result}`, 'success');
+        showToast(
+          shouldClearSignOffs
+            ? `${target.id} moved to ${result} · Sign-offs cleared`
+            : `${target.id} moved to ${result}`,
+          shouldClearSignOffs ? 'info' : 'success',
+        );
       }
     },
     [
@@ -1148,6 +1569,196 @@ export default function App() {
       scopedControlTests,
       showToast,
     ],
+  );
+
+  const handleUpdateTestSamples = useCallback(
+    (testId: string, nextSamples: ControlTestSampleRow[]) => {
+      if (!roleConfig.canEditControlTests) {
+        showToast('Editing sample results is restricted in this role', 'warning');
+        return;
+      }
+      const target = scopedControlTests.find((t) => t.id === testId);
+      if (!target) return;
+
+      const changed = !sampleRowsEqual(target.samples, nextSamples);
+      const shouldClearSignOffs = changed && hasAnyTestSignOff(target);
+
+      setControlTests((prev) =>
+        prev.map((t) =>
+          t.id === testId
+            ? {
+                ...t,
+                samples: nextSamples,
+                preparerSignOff: shouldClearSignOffs ? undefined : t.preparerSignOff,
+                reviewerSignOff: shouldClearSignOffs ? undefined : t.reviewerSignOff,
+                signOffClearedNotice: shouldClearSignOffs
+                  ? `Preparer and Reviewer sign-offs were cleared on ${PROTOTYPE_TODAY_ISO} after sample-level edits. Re-sign-off is required.`
+                  : t.signOffClearedNotice,
+              }
+            : t,
+        ),
+      );
+
+      showToast(
+        shouldClearSignOffs
+          ? `Sample grid saved for ${testId} — prior sign-offs cleared`
+          : `Sample grid saved for ${testId} (demo state)`,
+        shouldClearSignOffs ? 'info' : 'success',
+      );
+    },
+    [roleConfig.canEditControlTests, scopedControlTests, showToast],
+  );
+
+  const handlePromoteSamplesToTest = useCallback(
+    (
+      testId: string,
+      flaggedRows: DataCheckFlaggedRow[],
+    ): { ok: boolean; addedCount?: number; message?: string } => {
+      if (!roleConfig.canEditControlTests || roleConfig.readOnly) {
+        return {
+          ok: false,
+          message: 'Promoting flagged CSV rows into test samples is restricted in this role.',
+        };
+      }
+      if (flaggedRows.length === 0) {
+        return {
+          ok: false,
+          message: 'Select at least one flagged row to promote.',
+        };
+      }
+      const target = scopedControlTests.find((t) => t.id === testId);
+      if (!target) {
+        return {
+          ok: false,
+          message: 'Selected control test is no longer available in your scope.',
+        };
+      }
+
+      const existingSamples = buildSampleRows(
+        target.sampleSize,
+        target.controlCode,
+        target.samples,
+      );
+      const remainingCapacity = MAX_DEMO_SAMPLE_GRID_ROWS - existingSamples.length;
+      if (remainingCapacity <= 0) {
+        return {
+          ok: false,
+          message: `${testId} already has the maximum demo grid capacity of ${MAX_DEMO_SAMPLE_GRID_ROWS} sample rows.`,
+        };
+      }
+
+      const rowsToAdd = flaggedRows.slice(0, remainingCapacity);
+      const appended: ControlTestSampleRow[] = rowsToAdd.map((row, idx) => {
+        const nextNum = String(existingSamples.length + idx + 1).padStart(2, '0');
+        return {
+          id: `SMP-${nextNum}`,
+          label: `Sample ${nextNum}`,
+          reference: row.recordId,
+          attributeChecked: `${row.checkLabel} (${row.column})`,
+          status: 'Pending',
+          note: `CSV Row ${row.rowNumber}: ${row.reason}`,
+        };
+      });
+      const nextSamples = [...existingSamples, ...appended];
+      const shouldClearSignOffs = hasAnyTestSignOff(target);
+
+      setControlTests((prev) =>
+        prev.map((t) =>
+          t.id === testId
+            ? {
+                ...t,
+                sampleSize: nextSamples.length,
+                samples: nextSamples,
+                preparerSignOff: shouldClearSignOffs ? undefined : t.preparerSignOff,
+                reviewerSignOff: shouldClearSignOffs ? undefined : t.reviewerSignOff,
+                signOffClearedNotice: shouldClearSignOffs
+                  ? `Preparer and Reviewer sign-offs were cleared on ${PROTOTYPE_TODAY_ISO} after CSV samples were promoted from Data Checks. Re-sign-off is required.`
+                  : t.signOffClearedNotice,
+              }
+            : t,
+        ),
+      );
+
+      const truncatedNote =
+        flaggedRows.length > rowsToAdd.length
+          ? ` (capped at ${MAX_DEMO_SAMPLE_GRID_ROWS} demo sample rows)`
+          : '';
+      const signOffNote = shouldClearSignOffs ? ' — prior sign-offs cleared' : '';
+      showToast(
+        `Promoted ${appended.length} flagged CSV row${appended.length === 1 ? '' : 's'} to ${testId}${truncatedNote}${signOffNote} (demo state)`,
+        shouldClearSignOffs ? 'info' : 'success',
+      );
+      return {
+        ok: true,
+        addedCount: appended.length,
+        message:
+          flaggedRows.length > rowsToAdd.length
+            ? `Added ${appended.length} of ${flaggedRows.length} rows due to the ${MAX_DEMO_SAMPLE_GRID_ROWS}-row demo grid cap.`
+            : undefined,
+      };
+    },
+    [
+      roleConfig.canEditControlTests,
+      roleConfig.readOnly,
+      scopedControlTests,
+      showToast,
+    ],
+  );
+
+  const handleSignOffTest = useCallback(
+    (testId: string, role: 'preparer' | 'reviewer') => {
+      if (!roleConfig.canEditControlTests) {
+        showToast('Sign-off is restricted in this role', 'warning');
+        return;
+      }
+      const target = scopedControlTests.find((t) => t.id === testId);
+      if (!target) return;
+
+      if (role === 'reviewer') {
+        const isReviewer =
+          previewRole === 'auditor' ||
+          previewRole === 'admin' ||
+          previewRole === 'project_manager';
+        if (!isReviewer) {
+          showToast('Reviewer sign-off requires Auditor, PM, or Admin role', 'warning');
+          return;
+        }
+        const gate = canReviewerSignOffTest(target);
+        if (!gate.ok) {
+          showToast(
+            `Cannot sign off ${testId}: ${gate.openNotesCount} open review note${gate.openNotesCount === 1 ? '' : 's'} remain.`,
+            'warning',
+          );
+          return;
+        }
+      }
+
+      setControlTests((prev) =>
+        prev.map((t) => {
+          if (t.id !== testId) return t;
+          const stamp = { signedBy: currentActorName, signedAt: PROTOTYPE_TODAY_ISO };
+          return role === 'preparer'
+            ? {
+                ...t,
+                preparerSignOff: stamp,
+                signOffClearedNotice: t.reviewerSignOff ? undefined : t.signOffClearedNotice,
+              }
+            : {
+                ...t,
+                reviewer: currentActorName,
+                reviewedDate: PROTOTYPE_TODAY_ISO,
+                reviewerSignOff: stamp,
+                signOffClearedNotice: undefined,
+              };
+        }),
+      );
+
+      showToast(
+        `${testId} ${role === 'preparer' ? 'preparer' : 'reviewer'} sign-off recorded (demo state)`,
+        'success',
+      );
+    },
+    [currentActorName, previewRole, roleConfig.canEditControlTests, scopedControlTests, showToast],
   );
 
   const handleToggleReviewNoteStatus = useCallback(
@@ -1617,13 +2228,32 @@ export default function App() {
           return;
         }
       }
+      const existingBefore =
+        mode === 'edit' ? scopedIssues.find((i) => i.id === saved.id) : undefined;
       const normalizedStatus =
-        saved.status === 'Resolved'
-          ? 'Resolved'
-          : deriveOpenOrOverdueStatus(saved.dueDate);
+        saved.status === 'Draft'
+          ? 'Draft'
+          : saved.status === 'Resolved'
+            ? 'Resolved'
+            : deriveOpenOrOverdueStatus(saved.dueDate);
+      const justPublished =
+        normalizedStatus !== 'Draft' &&
+        (mode === 'create' || existingBefore?.status === 'Draft');
       const normalized: IssueActionItem = {
         ...saved,
         status: normalizedStatus,
+        publishedAt:
+          normalizedStatus === 'Draft'
+            ? undefined
+            : justPublished
+              ? PROTOTYPE_TODAY_ISO
+              : existingBefore?.publishedAt ?? saved.publishedAt,
+        publishedBy:
+          normalizedStatus === 'Draft'
+            ? undefined
+            : justPublished
+              ? currentActorName
+              : existingBefore?.publishedBy ?? saved.publishedBy,
         resolvedDate:
           normalizedStatus === 'Resolved'
             ? saved.resolvedDate ?? PROTOTYPE_TODAY_ISO
@@ -1655,13 +2285,64 @@ export default function App() {
             ),
           );
         }
-        showToast(`${normalized.id} updated`, 'success');
+        showToast(
+          existingBefore?.status === 'Draft' && normalized.status !== 'Draft'
+            ? `${normalized.id} published as ${normalized.status} (demo state)`
+            : normalized.status === 'Draft'
+              ? `${normalized.id} draft saved (demo state)`
+              : `${normalized.id} updated`,
+          'success',
+        );
       } else {
         setIssues((prev) => [normalized, ...prev]);
-        showToast(`${normalized.id} created`, 'success');
+        showToast(
+          normalized.status === 'Draft'
+            ? `${normalized.id} saved as Draft (demo state)`
+            : `${normalized.id} published as ${normalized.status} (demo state)`,
+          'success',
+        );
       }
     },
-    [effectiveVisibleProjectIds, roleConfig.issueAccess, scopedIssues, showToast],
+    [
+      currentActorName,
+      effectiveVisibleProjectIds,
+      roleConfig.issueAccess,
+      scopedIssues,
+      showToast,
+    ],
+  );
+
+  const handlePublishIssue = useCallback(
+    (id: string) => {
+      if (roleConfig.issueAccess !== 'manage') {
+        showToast('Publishing issues is restricted in this role', 'warning');
+        return;
+      }
+      const target = scopedIssues.find((item) => item.id === id);
+      if (!target) {
+        showToast('Cannot publish an issue outside your visible scope', 'warning');
+        return;
+      }
+      if (target.status !== 'Draft') {
+        return;
+      }
+      const nextStatus = deriveOpenOrOverdueStatus(target.dueDate);
+      setIssues((prev) =>
+        prev.map((item) =>
+          item.id === id
+            ? {
+                ...item,
+                status: nextStatus,
+                publishedAt: PROTOTYPE_TODAY_ISO,
+                publishedBy: currentActorName,
+                updatedAt: PROTOTYPE_TODAY_ISO,
+              }
+            : item,
+        ),
+      );
+      showToast(`${id} published as ${nextStatus} (demo state)`, 'success');
+    },
+    [currentActorName, roleConfig.issueAccess, scopedIssues, showToast],
   );
 
   const handleToggleIssueStatus = useCallback(
@@ -1674,6 +2355,10 @@ export default function App() {
       const target = scopedIssues.find((item) => item.id === id);
       if (!target) {
         showToast('Cannot update an issue outside your visible scope', 'warning');
+        return;
+      }
+      if (target.status === 'Draft') {
+        showToast('Publish this draft issue before resolving it', 'warning');
         return;
       }
       const nextStatus: IssueActionItem['status'] =
@@ -1728,6 +2413,10 @@ export default function App() {
       const target = scopedIssues.find((item) => item.id === id);
       if (!target) {
         showToast('Cannot review an issue outside your audit scope', 'warning');
+        return;
+      }
+      if (target.status === 'Draft') {
+        showToast('Draft issues must be published before auditor review', 'warning');
         return;
       }
       const alreadyReviewed = reviewedIssueIds.includes(id);
@@ -2073,6 +2762,9 @@ export default function App() {
   ]);
 
   const headerPrimaryAction = useMemo(() => {
+    if (notFoundPath) {
+      return undefined;
+    }
     if (activeView === 'projects' && roleConfig.canManageProjects) {
       return {
         label: 'Create Project',
@@ -2165,9 +2857,11 @@ export default function App() {
 
     if (
       activeView === 'reports-analytics' ||
+      activeView === 'history' ||
       activeView === 'my-tasks' ||
       activeView === 'my-work' ||
       activeView === 'rcm' ||
+      activeView === 'data-checks' ||
       activeView === 'search'
     ) {
       return undefined;
@@ -2230,6 +2924,7 @@ export default function App() {
     };
   }, [
     activeView,
+    notFoundPath,
     handleExportCsv,
     handleOpenCreateControl,
     handleOpenCreateProject,
@@ -2259,7 +2954,41 @@ export default function App() {
     </section>
   );
 
+  const allHistoryEntries = useMemo(
+    () =>
+      mergeAndSortHistoryEntries({
+        baseEvents: historyEvents,
+        projects,
+        controlTests,
+        settingsAudit,
+      }),
+    [controlTests, historyEvents, projects, settingsAudit],
+  );
+
+  const scopedHistoryEntries = useMemo(
+    () =>
+      filterHistoryByRoleScope(
+        allHistoryEntries,
+        effectiveVisibleProjectIds,
+        roleConfig.canManageAdmin,
+      ),
+    [allHistoryEntries, effectiveVisibleProjectIds, roleConfig.canManageAdmin],
+  );
+
   const renderActiveView = () => {
+    if (notFoundPath) {
+      return (
+        <NotFoundView
+          requestedPath={notFoundPath}
+          homeLabel={`Back to ${defaultViewLabel}`}
+          homeView={defaultViewId}
+          canSearch={canUseGlobalSearch}
+          onNavigate={setActiveView}
+          onClearNotFound={clearNotFoundHash}
+        />
+      );
+    }
+
     if (!allowedViewIds.has(activeView)) {
       return renderAccessRestricted(currentNavBase.label);
     }
@@ -2331,6 +3060,7 @@ export default function App() {
             controlTests={scopedControlTests}
             evidence={scopedEvidence}
             issues={scopedIssues}
+            historyEntries={scopedHistoryEntries}
             visibleProjectIds={effectiveVisibleProjectIds}
             scopeLabel={roleConfig.projectScopeLabel}
             readOnly={roleConfig.readOnly}
@@ -2340,6 +3070,7 @@ export default function App() {
             ownerOptions={activeOwnerOptions}
             onNavigate={setActiveView}
             onEditProject={handleOpenEditProject}
+            onTransitionProject={handleTransitionProject}
             onSaveObjective={handleSaveObjective}
             onUpdateObjectiveProgress={handleUpdateObjectiveProgress}
             onDeleteObjective={handleDeleteObjective}
@@ -2367,6 +3098,7 @@ export default function App() {
             canEditRiskTreatment={roleConfig.canEditRiskTreatment}
             ownerOptions={activeOwnerOptions}
             riskScaleConfig={riskScaleConfig}
+            historyEntries={scopedHistoryEntries}
             onUpdateTreatment={handleUpdateTreatment}
           />
         );
@@ -2396,6 +3128,7 @@ export default function App() {
             risks={scopedRisks}
             projectTypes={projectTypes}
             riskScaleConfig={riskScaleConfig}
+            historyEntries={scopedHistoryEntries}
             allowedViewIds={allowedViewIds}
             scopeLabel={roleConfig.controlScopeLabel}
             canManageControls={roleConfig.canManageControls}
@@ -2444,6 +3177,7 @@ export default function App() {
             projects={scopedProjectsForRole}
             projectNameById={projectNameById}
             evidence={scopedEvidence}
+            historyEntries={scopedHistoryEntries}
             allowedViewIds={allowedViewIds}
             scopeLabel={roleConfig.controlTestScopeLabel}
             canCreateControlTests={roleConfig.canCreateControlTests}
@@ -2457,7 +3191,11 @@ export default function App() {
             }
             onCloseCreateModal={() => setIsCreateTestOpen(false)}
             onSaveTest={handleSaveTest}
+            onBulkCreateTests={handleBulkCreateTests}
             onUpdateTestOutcome={handleUpdateTestOutcome}
+            onUpdateTestSamples={handleUpdateTestSamples}
+            onSignOffTest={handleSignOffTest}
+            onToggleReviewNoteStatus={handleToggleReviewNoteStatus}
             onNavigate={setActiveView}
           />
         );
@@ -2490,12 +3228,25 @@ export default function App() {
             onNavigate={setActiveView}
           />
         );
+      case 'data-checks':
+        return (
+          <DataChecksView
+            controlTests={scopedControlTests}
+            canPromoteSamples={roleConfig.canEditControlTests}
+            readOnly={roleConfig.readOnly}
+            scopeLabel={roleConfig.controlTestScopeLabel}
+            onPromoteSamplesToTest={handlePromoteSamplesToTest}
+            onNavigate={setActiveView}
+            onNotify={(msg, tone) => showToast(msg, tone ?? 'info')}
+          />
+        );
       case 'issues-actions':
         return (
           <IssuesActionsView
             issues={scopedIssues}
             projects={scopedProjectsForRole}
             controls={scopedControls}
+            historyEntries={scopedHistoryEntries}
             projectNameById={projectNameById}
             ownerOptions={activeAllOwnerOptions}
             reviewedIssueIds={reviewedIssueIds}
@@ -2512,6 +3263,7 @@ export default function App() {
             onOpenCreateModal={() => setIsCreateIssueOpen(true)}
             onCloseCreateModal={() => setIsCreateIssueOpen(false)}
             onSaveIssue={handleSaveIssue}
+            onPublishIssue={handlePublishIssue}
             onToggleIssueStatus={handleToggleIssueStatus}
             onToggleIssueReview={handleToggleIssueReview}
             onNavigate={setActiveView}
@@ -2535,6 +3287,18 @@ export default function App() {
             scopeLabel={roleConfig.projectScopeLabel}
             onNavigate={setActiveView}
             onNotify={(msg) => showToast(msg, 'info')}
+          />
+        );
+      case 'history':
+        return (
+          <OrganizationHistoryView
+            entries={scopedHistoryEntries}
+            scopeLabel={
+              roleConfig.canManageAdmin
+                ? 'Organization-wide demo scope'
+                : roleConfig.projectScopeLabel ?? 'Assigned project scope'
+            }
+            isAdmin={roleConfig.canManageAdmin}
           />
         );
       case 'team-management':
@@ -2575,6 +3339,7 @@ export default function App() {
             customFields={customFields}
             workspaceSettings={workspaceSettings}
             settingsAudit={settingsAudit}
+            historyEntries={allHistoryEntries}
             canManageAdmin={roleConfig.canManageAdmin}
             isCreateProjectTypeOpen={isCreateProjectTypeOpen}
             onOpenCreateProjectType={() => setIsCreateProjectTypeOpen(true)}
@@ -2674,6 +3439,25 @@ export default function App() {
     );
   }
 
+  if (isSignedOut && notFoundPath) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[#F4F6F5] p-4 sm:p-6">
+        <NotFoundView
+          requestedPath={notFoundPath}
+          homeLabel="Back to Sign In"
+          homeView="dashboard"
+          canSearch={false}
+          standalone
+          onNavigate={() => {
+            clearNotFoundHash();
+            setIsSignedOut(true);
+          }}
+          onClearNotFound={clearNotFoundHash}
+        />
+      </div>
+    );
+  }
+
   if (isSignedOut) {
     return (
       <>
@@ -2712,10 +3496,19 @@ export default function App() {
   }
 
   return (
-    <div className="flex w-full gap-4 bg-[#F4F6F5] p-3 text-[#141F1A] sm:p-4 lg:min-h-screen">
+    <div className="flex w-full items-start gap-4 bg-[#F4F6F5] p-3 text-[#141F1A] sm:p-4">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-[100] focus:rounded-xl focus:border focus:border-[#118253] focus:bg-white focus:px-4 focus:py-2 focus:text-[13px] focus:font-semibold focus:text-[#0C6842] focus:shadow-lg focus:outline-2 focus:outline-offset-2 focus:outline-[#118253]"
+      >
+        Skip to main content
+      </a>
       <Sidebar
         activeView={activeView}
-        onSelectView={setActiveView}
+        onSelectView={(view) => {
+          if (notFoundPath) clearNotFoundHash();
+          setActiveView(view);
+        }}
         roleConfig={roleConfig}
         isCollapsed={isCollapsed}
         onToggleCollapse={() => setIsCollapsed((v) => !v)}
@@ -2726,8 +3519,12 @@ export default function App() {
 
       <div className="flex min-w-0 flex-1 flex-col gap-3.5">
         <PageHeader
-          sectionLabel={currentSection}
-          title={currentTitle}
+          sectionLabel={notFoundPath ? 'Navigation' : currentSection}
+          title={notFoundPath ? 'Not Found' : currentTitle}
+          onBreadcrumbHome={() => {
+            if (notFoundPath) clearNotFoundHash();
+            setActiveView(defaultViewId);
+          }}
           searchSlot={
             canUseGlobalSearch ? (
               <>
@@ -2780,8 +3577,10 @@ export default function App() {
         />
 
         <main
-          key={`${previewRole}-${activeView}`}
-          className="animate-panel-enter mx-auto w-full max-w-[1440px] pb-3 sm:pb-4 lg:pb-6"
+          id="main-content"
+          tabIndex={-1}
+          key={`${previewRole}-${notFoundPath ? 'not-found' : activeView}`}
+          className="animate-panel-enter mx-auto w-full max-w-[1440px] pb-3 focus:outline-none sm:pb-4 lg:pb-6"
         >
           {renderActiveView()}
         </main>
@@ -2889,6 +3688,7 @@ export default function App() {
           setCustomFields(INITIAL_CUSTOM_FIELDS);
           setWorkspaceSettings(INITIAL_WORKSPACE_SETTINGS);
           setSettingsAudit(INITIAL_SETTINGS_AUDIT);
+          setHistoryEvents(INITIAL_HISTORY_EVENTS);
           setCreatedByPmIds([]);
           setIsCreateTestOpen(false);
           setIsUploadEvidenceOpen(false);

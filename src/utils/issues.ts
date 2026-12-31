@@ -39,7 +39,7 @@ export function isIssueDueOverdue(
 export function deriveOpenOrOverdueStatus(
   dueDate: string,
   referenceDate: string = PROTOTYPE_TODAY_ISO,
-): Exclude<IssueStatus, 'Resolved'> {
+): Exclude<IssueStatus, 'Draft' | 'Resolved'> {
   return isIssueDueOverdue(dueDate, referenceDate) ? 'Overdue' : 'Open';
 }
 

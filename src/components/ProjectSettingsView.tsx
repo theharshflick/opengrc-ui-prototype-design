@@ -21,6 +21,7 @@ import type {
   CustomFieldConfig,
   CustomFieldEntity,
   CustomFieldType,
+  HistoryEntry,
   ProjectItem,
   ProjectTypeConfig,
   RiskScaleConfig,
@@ -28,6 +29,9 @@ import type {
   SettingsAuditEntry,
   WorkspaceSettings,
 } from '../types/grc';
+import { getRecordHistory } from '../data/historyData';
+import { HistoryTimeline, RecordDetailTabs } from './HistoryTimeline';
+import type { RecordDetailTabId } from './HistoryTimeline';
 import {
   DEFAULT_RISK_SCALE_CONFIG,
   formatShortDate,
@@ -51,6 +55,7 @@ interface ProjectSettingsViewProps {
   customFields: CustomFieldConfig[];
   workspaceSettings: WorkspaceSettings;
   settingsAudit: SettingsAuditEntry[];
+  historyEntries?: HistoryEntry[];
   canManageAdmin: boolean;
   isCreateProjectTypeOpen: boolean;
   onOpenCreateProjectType: () => void;
@@ -106,6 +111,7 @@ interface ProjectTypeModalProps {
   initialItem: ProjectTypeConfig | null;
   existingNames: Map<string, string>; // lowercase name -> id
   globalRiskScale: RiskScaleConfig;
+  historyEntries?: HistoryEntry[];
   onClose: () => void;
   onSubmit: (item: ProjectTypeConfig, mode: 'create' | 'edit') => void;
 }
@@ -115,10 +121,12 @@ function ProjectTypeModal({
   initialItem,
   existingNames,
   globalRiskScale,
+  historyEntries = [],
   onClose,
   onSubmit,
 }: ProjectTypeModalProps) {
   const mode = initialItem ? 'edit' : 'create';
+  const [modalTab, setModalTab] = useState<RecordDetailTabId>('details');
   const [name, setName] = useState('');
   const [defaultFramework, setDefaultFramework] = useState('SOC 2 Type II');
   const [slaDays, setSlaDays] = useState('14');
@@ -137,8 +145,17 @@ function ProjectTypeModal({
     scaleOverride?: string;
   }>({});
 
+  const typeHistory = useMemo(
+    () =>
+      initialItem
+        ? getRecordHistory(historyEntries, 'project-type', initialItem.id)
+        : [],
+    [historyEntries, initialItem],
+  );
+
   useEffect(() => {
     if (!isOpen) return;
+    setModalTab('details');
     if (initialItem) {
       setName(initialItem.name);
       setDefaultFramework(initialItem.defaultFramework);
@@ -270,9 +287,9 @@ function ProjectTypeModal({
         type="button"
         onClick={onClose}
         aria-label="Close project type modal"
-        className="fixed inset-0 bg-[#141F1A]/35 backdrop-blur-[1px]"
+        className="animate-backdrop-enter fixed inset-0 bg-[#141F1A]/35 backdrop-blur-[1px]"
       />
-      <div className="relative z-10 flex max-h-[90dvh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-[#E5EAE7] bg-white shadow-xl">
+      <div className="animate-modal-enter relative z-10 flex max-h-[90dvh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-[#E5EAE7] bg-white shadow-xl">
         <div className="flex shrink-0 items-start justify-between gap-3 border-b border-[#EEF2F0] px-5 py-4 sm:px-6">
           <div>
             <h2
@@ -295,7 +312,45 @@ function ProjectTypeModal({
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="subtle-scroll flex-1 space-y-4 overflow-y-auto px-5 py-5 sm:px-6">
+        {mode === 'edit' && (
+          <RecordDetailTabs
+            activeTab={modalTab}
+            onTabChange={setModalTab}
+            historyCount={typeHistory.length}
+            idPrefix="project-type-detail"
+          />
+        )}
+
+        {mode === 'edit' && modalTab === 'history' ? (
+          <div
+            id="project-type-detail-panel-history"
+            role="tabpanel"
+            aria-labelledby="project-type-detail-tab-history"
+            className="subtle-scroll animate-content-enter flex-1 overflow-y-auto px-5 py-5 sm:px-6"
+          >
+            <HistoryTimeline
+              entries={typeHistory}
+              variant="compact"
+              showCoverageNote
+              emptyTitle={`No demo history for ${initialItem?.id ?? 'this project type'}`}
+              emptyDescription="No demo sample events have been recorded for this project type template in this prototype."
+            />
+            <div className="mt-5 flex justify-end border-t border-[#EEF2F0] pt-4">
+              <button
+                type="button"
+                onClick={onClose}
+                className="rounded-xl bg-[#118253] px-4 py-2 text-[13px] font-semibold text-white hover:bg-[#0C6842]"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        ) : (
+        <form
+          id="project-type-detail-panel-details"
+          onSubmit={handleSubmit}
+          className="subtle-scroll animate-content-enter flex-1 space-y-4 overflow-y-auto px-5 py-5 sm:px-6"
+        >
           <FormField id="pt-name" label="Type name" error={errors.name}>
             <input
               id="pt-name"
@@ -352,7 +407,7 @@ function ProjectTypeModal({
               value={description}
               onChange={(e) => setDescription(e.target.value)}
               placeholder="When should teams select this project template?"
-              className="w-full rounded-xl border border-[#DFE6E2] bg-[#FAFBFB] px-3.5 py-2 text-[13px] text-[#141F1A] placeholder-[#8A9791] focus:border-[#118253] focus:bg-white focus:outline-none"
+              className="w-full rounded-xl border border-[#DFE6E2] bg-[#FAFBFB] px-3.5 py-2 text-[13px] text-[#141F1A] placeholder-[#65756E] focus:border-[#118253] focus:bg-white focus:outline-none"
             />
           </FormField>
 
@@ -518,6 +573,7 @@ function ProjectTypeModal({
             </button>
           </div>
         </form>
+        )}
       </div>
     </div>
   );
@@ -646,9 +702,9 @@ function CustomFieldModal({
         type="button"
         onClick={onClose}
         aria-label="Close custom field modal"
-        className="fixed inset-0 bg-[#141F1A]/35 backdrop-blur-[1px]"
+        className="animate-backdrop-enter fixed inset-0 bg-[#141F1A]/35 backdrop-blur-[1px]"
       />
-      <div className="relative z-10 w-full max-w-lg overflow-hidden rounded-2xl border border-[#E5EAE7] bg-white shadow-xl">
+      <div className="animate-modal-enter relative z-10 w-full max-w-lg overflow-hidden rounded-2xl border border-[#E5EAE7] bg-white shadow-xl">
         <div className="flex items-start justify-between gap-3 border-b border-[#EEF2F0] px-5 py-4 sm:px-6">
           <div>
             <h2
@@ -801,6 +857,7 @@ export function ProjectSettingsView({
   customFields,
   workspaceSettings,
   settingsAudit,
+  historyEntries = [],
   canManageAdmin,
   isCreateProjectTypeOpen,
   onOpenCreateProjectType,
@@ -976,13 +1033,11 @@ export function ProjectSettingsView({
       <div
         role="tablist"
         aria-label="Settings sections"
-        className="grid grid-cols-2 gap-1.5 rounded-2xl border border-[#E5EAE7] bg-white p-1.5 shadow-[var(--shadow-panel)] sm:flex sm:flex-wrap sm:items-center"
+        className="no-scrollbar flex flex-nowrap items-center gap-1 overflow-x-auto rounded-2xl border border-[#E5EAE7] bg-white p-1.5 shadow-[var(--shadow-panel)] sm:flex-wrap sm:gap-1.5"
       >
-        {SETTINGS_TABS.map((tab, index) => {
+        {SETTINGS_TABS.map((tab) => {
           const Icon = tab.icon;
           const active = activeTab === tab.id;
-          const isOddLast =
-            SETTINGS_TABS.length % 2 === 1 && index === SETTINGS_TABS.length - 1;
           const showDirtyDot =
             (tab.id === 'risk-scales' && isScaleDirty) ||
             (tab.id === 'preferences' && isPrefsDirty) ||
@@ -994,15 +1049,13 @@ export function ProjectSettingsView({
               role="tab"
               aria-selected={active}
               onClick={() => setActiveTab(tab.id)}
-              className={`inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl px-2 py-2 text-center text-[12px] font-medium leading-tight transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#118253] sm:flex-1 sm:basis-auto sm:gap-2 sm:px-3 sm:text-[13px] ${
-                isOddLast ? 'col-span-2 sm:col-span-1' : ''
-              } ${
+              className={`inline-flex min-h-[38px] shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl px-3 py-2 text-center text-[12px] font-medium leading-tight transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#118253] sm:min-h-[40px] sm:flex-1 sm:basis-auto sm:gap-2 sm:text-[13px] ${
                 active
                   ? 'bg-[#118253] text-white shadow-[0_1px_2px_rgba(17,130,83,0.2)]'
                   : 'text-[#4A5B53] hover:bg-[#F3F6F4] hover:text-[#141F1A]'
               }`}
             >
-              <Icon className="h-4 w-4 shrink-0" strokeWidth={1.9} />
+              <Icon className="h-3.5 w-3.5 shrink-0 sm:h-4 sm:w-4" strokeWidth={1.9} />
               <span>{tab.label}</span>
               {showDirtyDot && (
                 <span
@@ -1015,6 +1068,7 @@ export function ProjectSettingsView({
         })}
       </div>
 
+      <div key={activeTab} className="animate-tab-enter">
       {/* ================================================================== */}
       {/* TAB 1: PROJECT TYPES                                               */}
       {/* ================================================================== */}
@@ -1349,7 +1403,7 @@ export function ProjectSettingsView({
           </section>
 
           {/* Live 5×5 Matrix Preview */}
-          <section className="rounded-2xl border border-[#E5EAE7] bg-white p-5 shadow-[var(--shadow-panel)] xl:col-span-5">
+          <section className="rounded-2xl border border-[#E5EAE7] bg-white p-3.5 shadow-[var(--shadow-panel)] sm:p-5 xl:col-span-5">
             <h2 className="text-[16px] font-semibold text-[#141F1A]">
               Live 5×5 Matrix Preview
             </h2>
@@ -1360,7 +1414,7 @@ export function ProjectSettingsView({
             </p>
 
             <div className="mt-4">
-              <div className="grid grid-cols-6 gap-1.5 text-center">
+              <div className="grid grid-cols-6 gap-1 text-center sm:gap-1.5">
                 <div className="flex items-end justify-center pb-1 text-[10px] font-semibold uppercase tracking-[0.04em] text-[#788780]">
                   L \ I
                 </div>
@@ -1398,7 +1452,7 @@ export function ProjectSettingsView({
                         <div
                           key={`${likelihood}-${impact}`}
                           title={`${scaleDraft.likelihoodLabels[likelihood]} × ${scaleDraft.impactLabels[impact]} = ${score} (${sev})`}
-                          className={`flex h-11 items-center justify-center rounded-xl border font-mono text-[13px] font-bold tabular-nums ${tone}`}
+                          className={`flex h-9 items-center justify-center rounded-lg border font-mono text-[12px] font-bold tabular-nums sm:h-11 sm:rounded-xl sm:text-[13px] ${tone}`}
                         >
                           {score}
                         </div>
@@ -1953,6 +2007,7 @@ export function ProjectSettingsView({
           </div>
         </div>
       )}
+      </div>
 
       {/* Modals */}
       <ProjectTypeModal
@@ -1960,6 +2015,7 @@ export function ProjectSettingsView({
         initialItem={editingProjectType}
         existingNames={existingTypeNames}
         globalRiskScale={riskScaleConfig}
+        historyEntries={historyEntries}
         onClose={() => {
           onCloseCreateProjectType();
           setEditingProjectType(null);
